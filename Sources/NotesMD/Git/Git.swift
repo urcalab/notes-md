@@ -38,6 +38,8 @@ struct GitStatus: Equatable, Sendable {
     /// Changed files by absolute path. An untracked folder appears once, as the folder.
     private(set) var changes: [String: GitChange] = [:]
     private var untrackedFolders = Set<String>()
+    /// For renamed files: the path they had in the last commit.
+    private var originalPaths: [String: String] = [:]
     /// The most significant change inside each folder that holds changes.
     private var folderChanges: [String: GitChange] = [:]
 
@@ -53,6 +55,16 @@ struct GitStatus: Equatable, Sendable {
             folder = (folder as NSString).deletingLastPathComponent
         }
         return nil
+    }
+
+    /// The path a renamed file had in the last commit.
+    func originalPath(of path: String) -> String? {
+        originalPaths[path]
+    }
+
+    /// Whether an untracked entry is a whole folder (git lists it once, as the folder).
+    func isUntrackedFolder(_ path: String) -> Bool {
+        untrackedFolders.contains(path)
     }
 
     /// The most significant change inside a folder, or nil if it holds none.
@@ -75,7 +87,11 @@ struct GitStatus: Equatable, Sendable {
             let characters = Array(field)
             guard characters.count > 3 else { continue }
             let x = characters[0], y = characters[1]
-            if x == "R" || x == "C" { index += 1 }  // the original path follows
+            var original: String?
+            if x == "R" || x == "C", index < fields.count {  // the original path follows
+                original = root + "/" + fields[index]
+                index += 1
+            }
             let change: GitChange
             switch (x, y) {
             case ("?", "?"): change = .untracked
@@ -92,6 +108,7 @@ struct GitStatus: Equatable, Sendable {
                 status.untrackedFolders.insert(path)
             }
             status.changes[path] = change
+            if change == .renamed, let original { status.originalPaths[path] = original }
             var folder = (path as NSString).deletingLastPathComponent
             while folder.count >= root.count, folder.hasPrefix(root) {
                 status.folderChanges[folder] = max(status.folderChanges[folder] ?? change, change)
@@ -155,6 +172,24 @@ struct GitRepository: Equatable, Sendable {
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Puts files back as they are in the last commit, in both the index and the work tree.
+    /// Files that aren't in the last commit are removed from both.
+    func restoreFromLastCommit(_ files: [URL]) async throws {
+        _ = try await Git.run(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"] + relativePaths(files), in: root)
+    }
+
+    /// Takes newly added files out of the index. They stay on disk, untracked.
+    func unstageNewFiles(_ files: [URL]) async throws {
+        _ = try await Git.run(["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--"] + relativePaths(files), in: root)
+    }
+
+    private func relativePaths(_ files: [URL]) -> [String] {
+        files.map { file in
+            let path = file.canonical.path
+            return path.hasPrefix(root.path + "/") ? String(path.dropFirst(root.path.count + 1)) : path
+        }
+    }
+
     /// The file as it is in the last commit, or nil if it isn't there (or isn't UTF-8 text).
     func committedText(of file: URL) async -> String? {
         let path = file.canonical.path
@@ -166,8 +201,13 @@ struct GitRepository: Equatable, Sendable {
 }
 
 enum Git {
-    struct Failure: Error {
+    struct Failure: LocalizedError {
         let status: Int32
+        var message = ""
+
+        var errorDescription: String? {
+            message.isEmpty ? "Git failed (exit status \(status))." : message
+        }
     }
 
     /// The git binary: Homebrew's if installed, else the one from Xcode's command line tools.
@@ -188,8 +228,9 @@ enum Git {
         guard let executable else { throw Failure(status: -1) }
         let process = Process()
         process.executableURL = executable
-        // Never take index.lock: reading status must not change the repository (or wake our own
-        // file watcher), and must not get in the way of git commands run elsewhere.
+        // Never take index.lock just to read: reading status must not change the repository (or
+        // wake our own file watcher), and must not get in the way of git commands run elsewhere.
+        // Commands that do change it (restore, rm) still take the lock they need.
         process.arguments = ["--no-optional-locks", "-c", "core.quotepath=off"] + arguments
         process.currentDirectoryURL = directory
         var environment = ProcessInfo.processInfo.environment
@@ -197,13 +238,40 @@ enum Git {
         environment["GIT_TERMINAL_PROMPT"] = "0"
         process.environment = environment
         let output = Pipe()
+        let errors = Pipe()
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errors
         process.standardInput = FileHandle.nullDevice
         try process.run()
+        // Collect standard error as it comes, so neither pipe can fill up and block git.
+        let errorData = LockedData()
+        errors.fileHandleForReading.readabilityHandler = { handle in errorData.append(handle.availableData) }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Failure(status: process.terminationStatus) }
+        errors.fileHandleForReading.readabilityHandler = nil
+        errorData.append(errors.fileHandleForReading.readDataToEndOfFile())
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errorData.value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure(status: process.terminationStatus, message: message)
+        }
+        return data
+    }
+}
+
+/// Bytes appended from another thread.
+private final class LockedData: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func append(_ more: Data) {
+        lock.lock()
+        data.append(more)
+        lock.unlock()
+    }
+
+    var value: Data {
+        lock.lock()
+        defer { lock.unlock() }
         return data
     }
 }

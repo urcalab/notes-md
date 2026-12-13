@@ -44,6 +44,7 @@ open -a "Notes MD" ~/notes
 | Find / replace | ⌘F / ⌥⌘F |
 | Files / Changes tab | ⌘1 / ⌘2 |
 | Compare with last commit | ⇧⌘D, the ± toolbar button, or a click on a margin mark |
+| Discard a change | The ↩ arrow next to it in Changes, or right-click |
 | Hide the sidebar | ⌃⌘S |
 | Theme and appearance | Notes MD › Settings… (⌘,) |
 
@@ -64,9 +65,10 @@ When the folder is inside a Git repository:
 - The tree colors changed files and shows their status: **M** modified, **A** added, **U** untracked, **R** renamed, **D** deleted, **C** conflict. A folder with changes inside gets a dot.
 - The editor marks changed lines in the left margin, as you type: green for added, orange for modified, a red wedge where lines were removed.
 - The **Changes** tab lists the changed files. Selecting one shows its changes; double-clicking opens it for editing. Deleted files can be reviewed there too.
+- The arrow next to a change discards it, after asking: the file goes back to how it was in the last commit, and a copy of your version goes to the Trash. A new file goes to the Trash. Conflicts are left to Git.
 - The toolbar shows the branch, and how far it is ahead of or behind its upstream.
 
-Notes MD only reads the repository: it runs `git status` and `git show`, never with locks, and doesn't stage, commit or discard anything.
+Notes MD reads the repository with `git status` and `git show`, without taking Git's locks. It only changes the repository when you discard a change (`git restore`, or `git rm --cached` for a new file), and never stages or commits.
 
 ## How it works
 

@@ -225,6 +225,7 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         let symbol = node.isDirectory ? "folder" : (FileKind(node.url) == .markdown ? "doc.text" : "doc")
         let change = node.isDirectory ? gitStatus?.folderChange(at: node.url.path) : gitStatus?.change(at: node.url.path)
         cell.configure(name: node.name, symbol: symbol, change: change, isFolder: node.isDirectory)
+        cell.onDiscard = nil
         return cell
     }
 

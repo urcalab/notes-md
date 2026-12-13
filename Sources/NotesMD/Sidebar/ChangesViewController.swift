@@ -5,10 +5,12 @@ import AppKit
 final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     var onSelect: ((URL, GitChange) -> Void)?
     var onEdit: ((URL) -> Void)?
+    var onDiscard: ((URL, GitChange) -> Void)?
 
     private let tableView = NSTableView()
     private let emptyLabel = NSTextField(labelWithString: "No changes since the last commit.")
     private var rows: [(url: URL, change: GitChange)] = []
+    private var folders = Set<String>()
     private var folder: URL?
     private var isUpdating = false
 
@@ -29,6 +31,8 @@ final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTa
         let menu = NSMenu()
         menu.addItem(withTitle: "Open in Editor", action: #selector(editFromMenu(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Show in Finder", action: #selector(revealFromMenu(_:)), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Discard Changes…", action: #selector(discardFromMenu(_:)), keyEquivalent: "").target = self
         tableView.menu = menu
 
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
@@ -70,6 +74,7 @@ final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTa
             .filter { $0.hasPrefix(prefix) }
             .prefix(Self.maxRows)
             .compactMap { path in status.change(at: path).map { (URL(fileURLWithPath: path), $0) } }
+        folders = Set(rows.map(\.url.path).filter(status.isUntrackedFolder))
         isUpdating = true
         tableView.reloadData()
         if let selected, let index = rows.firstIndex(where: { $0.url == selected }) {
@@ -105,10 +110,11 @@ final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTa
         cell.configure(
             name: url.lastPathComponent,
             detail: location,
-            symbol: FileKind(url) == .markdown ? "doc.text" : "doc",
+            symbol: folders.contains(url.path) ? "folder" : (FileKind(url) == .markdown ? "doc.text" : "doc"),
             change: change,
             isFolder: false
         )
+        cell.onDiscard = DiscardChanges.isAvailable(for: change) ? { [weak self] in self?.onDiscard?(url, change) } : nil
         return cell
     }
 
@@ -127,6 +133,11 @@ final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTa
         onEdit?(row.url)
     }
 
+    @objc private func discardFromMenu(_ sender: Any?) {
+        guard let row = clickedRow, DiscardChanges.isAvailable(for: row.change) else { return }
+        onDiscard?(row.url, row.change)
+    }
+
     @objc private func revealFromMenu(_ sender: Any?) {
         guard let row = clickedRow else { return }
         let url = row.change == .deleted ? row.url.deletingLastPathComponent() : row.url
@@ -139,6 +150,12 @@ final class ChangesViewController: NSViewController, NSTableViewDataSource, NSTa
 final class FileCellView: NSTableCellView {
     private let detailField = NSTextField(labelWithString: "")
     private let badge = NSTextField(labelWithString: "")
+    private let discardButton = NSButton()
+    private let trailing = NSStackView()
+    /// Shows an arrow that discards the row's changes, when set.
+    var onDiscard: (() -> Void)? {
+        didSet { discardButton.isHidden = onDiscard == nil }
+    }
     private var change: GitChange?
     private var isFolder = false
 
@@ -158,7 +175,22 @@ final class FileCellView: NSTableCellView {
         badge.alignment = .right
         badge.setContentHuggingPriority(.required, for: .horizontal)
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [image, name, detailField, badge] as [NSView] {
+        discardButton.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: "Discard Changes")
+        discardButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        discardButton.isBordered = false
+        discardButton.imagePosition = .imageOnly
+        discardButton.toolTip = "Discard Changes"
+        discardButton.setAccessibilityLabel("Discard Changes")
+        discardButton.target = self
+        discardButton.action = #selector(discardClicked(_:))
+        discardButton.isHidden = true
+        trailing.orientation = .horizontal
+        trailing.spacing = 8
+        trailing.addArrangedSubview(discardButton)
+        trailing.addArrangedSubview(badge)
+        trailing.setHuggingPriority(.required, for: .horizontal)
+        trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [image, name, detailField, trailing] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -173,10 +205,14 @@ final class FileCellView: NSTableCellView {
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
             detailField.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 6),
             detailField.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
-            badge.leadingAnchor.constraint(greaterThanOrEqualTo: detailField.trailingAnchor, constant: 6),
-            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            badge.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+            trailing.leadingAnchor.constraint(greaterThanOrEqualTo: detailField.trailingAnchor, constant: 6),
+            trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+    }
+
+    @objc private func discardClicked(_ sender: Any?) {
+        onDiscard?()
     }
 
     func configure(name: String, detail: String = "", symbol: String, change: GitChange?, isFolder: Bool) {
@@ -201,6 +237,7 @@ final class FileCellView: NSTableCellView {
         let tint = change?.color
         textField?.textColor = selected ? .alternateSelectedControlTextColor : (tint.map { isFolder ? .labelColor : $0 } ?? .labelColor)
         badge.textColor = selected ? .alternateSelectedControlTextColor : (tint ?? .secondaryLabelColor)
+        discardButton.contentTintColor = selected ? .alternateSelectedControlTextColor : .secondaryLabelColor
         badge.font = .monospacedSystemFont(ofSize: isFolder ? 7 : NSFont.smallSystemFontSize, weight: .semibold)
         if change == .deleted, let textField {
             textField.attributedStringValue = NSAttributedString(string: textField.stringValue, attributes: [

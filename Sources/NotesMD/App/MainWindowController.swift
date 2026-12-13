@@ -56,6 +56,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         files.onItemMoved = { [weak self] old, new in self?.editor.itemMoved(from: old, to: new) }
         files.onItemWillBeRemoved = { [weak self] url in self?.editor.itemWillBeRemoved(url) }
         sidebar.changes.onSelect = { [weak self] url, change in self?.reviewFile(url, change: change) }
+        sidebar.changes.onDiscard = { [weak self] url, change in self?.confirmDiscard(url, change: change) }
         sidebar.changes.onEdit = { [weak self] url in
             self?.editFile(url, reveal: true)
             self?.editor.focus()
@@ -178,6 +179,46 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             window.title = folderURL?.lastPathComponent ?? "Notes MD"
             window.representedURL = nil
             window.subtitle = ""
+        }
+    }
+
+    // MARK: Discarding changes
+
+    private func confirmDiscard(_ url: URL, change: GitChange) {
+        guard let window else { return }
+        let text = DiscardChanges.confirmation(for: url, change: change, isFolder: git.status.isUntrackedFolder(url.path))
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = text.message
+        alert.informativeText = text.detail
+        alert.addButton(withTitle: text.button).hasDestructiveAction = change != .deleted
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { await self?.discard(url, change: change) }
+        }
+    }
+
+    /// Discards the changes to `url` and brings the editor and the lists up to date.
+    func discard(_ url: URL, change: GitChange) async {
+        guard let repository = git.repository else { return }
+        editor.saveNow()
+        let original = git.status.originalPath(of: url.path).map { URL(fileURLWithPath: $0) }
+        if change == .untracked || change == .added || change == .renamed {
+            editor.itemWillBeRemoved(url)
+        }
+        do {
+            try await DiscardChanges.perform(url, change: change, original: original, in: repository)
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
+        }
+        sidebar.files.reload()
+        await git.refreshNow()
+        editor.filesChanged([url.path])
+        if editor.deletedFileURL == url || (change == .renamed && original != nil) {
+            if let file = change == .renamed ? original : url, FileManager.default.fileExists(atPath: file.path) {
+                editFile(file)
+            }
         }
     }
 
