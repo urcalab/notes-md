@@ -1,4 +1,5 @@
 import Foundation
+import NotesMDCore
 
 /// How a file differs from the last commit, as `git status` reports it.
 enum GitChange: Int, Comparable, Sendable {
@@ -216,15 +217,15 @@ enum Git {
         .map { URL(fileURLWithPath: $0) }
 
     /// Runs git off the main thread and returns its standard output.
-    static func run(_ arguments: [String], in directory: URL) async throws -> Data {
+    static func run(_ arguments: [String], in directory: URL, environment extra: [String: String] = [:]) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try runNow(arguments, in: directory) })
+                continuation.resume(with: Result { try runNow(arguments, in: directory, environment: extra) })
             }
         }
     }
 
-    private static func runNow(_ arguments: [String], in directory: URL) throws -> Data {
+    private static func runNow(_ arguments: [String], in directory: URL, environment extra: [String: String]) throws -> Data {
         guard let executable else { throw Failure(status: -1) }
         let process = Process()
         process.executableURL = executable
@@ -236,6 +237,7 @@ enum Git {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment.merge(extra) { $1 }
         process.environment = environment
         let output = Pipe()
         let errors = Pipe()

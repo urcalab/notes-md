@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

@@ -1,10 +1,14 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 
 /// What kind of file is open, which decides how it is styled.
-enum FileKind: Equatable {
+public enum FileKind: Equatable, Sendable {
     case markdown, prose, code
 
-    init(_ url: URL) {
+    public init(_ url: URL) {
         switch url.pathExtension.lowercased() {
         case "md", "markdown", "mdown", "mkd", "mdx": self = .markdown
         case "txt", "text", "": self = .prose
@@ -24,23 +28,29 @@ enum FileKind: Equatable {
 /// in `flush`, which the editor calls once each edit is complete. Styling during the edit would
 /// make the edited range cover whole lines, and NSTextView then moves the insertion point to
 /// the end of that range: typing in the middle of a document would jump to the next line.
-final class MarkdownStyler: NSObject, NSTextStorageDelegate {
+#if canImport(AppKit)
+public typealias TextStorageEditActions = NSTextStorageEditActions
+#else
+public typealias TextStorageEditActions = NSTextStorage.EditActions
+#endif
+
+public final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     enum LineKind: Equatable { case text, openingFence, closingFence, code, frontMatter }
 
-    var fileKind: FileKind = .markdown
+    public var fileKind: FileKind = .markdown
     private var kinds: [LineKind] = []
     /// Characters edited since the last `flush`, in current coordinates.
     private var pending: NSRange?
 
     /// Forget the previous document, so the next edit restyles everything.
-    func reset() {
+    public func reset() {
         kinds = []
         pending = nil
     }
 
-    func textStorage(
+    public func textStorage(
         _ textStorage: NSTextStorage,
-        willProcessEditing editedMask: NSTextStorageEditActions,
+        willProcessEditing editedMask: TextStorageEditActions,
         range editedRange: NSRange,
         changeInLength delta: Int
     ) {
@@ -50,7 +60,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
 
     /// Styles the lines edited since the last call, as a change of attributes only (which
     /// leaves the selection alone).
-    func flush(_ storage: NSTextStorage) {
+    public func flush(_ storage: NSTextStorage) {
         guard let range = pending else { return }
         pending = nil
         let length = storage.length
@@ -61,7 +71,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     }
 
     /// Styles the whole text again, for example after the theme changed.
-    func restyleAll(_ storage: NSTextStorage) {
+    public func restyleAll(_ storage: NSTextStorage) {
         kinds = []
         pending = NSRange(location: 0, length: storage.length)
         flush(storage)
@@ -331,7 +341,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         for match in Self.inlineCode.matches(in: string, range: range) {
             let ticks = match.range(at: 1).length
             let inner = NSRange(location: match.range.location + ticks, length: match.range.length - 2 * ticks)
-            let size = (storage.attribute(.font, at: absolute(inner).location, effectiveRange: nil) as? NSFont)?.pointSize ?? Theme.bodySize
+            let size = (storage.attribute(.font, at: absolute(inner).location, effectiveRange: nil) as? PlatformFont)?.pointSize ?? Theme.bodySize
             storage.addAttributes([.font: Theme.codeFont(size: size - 1.5), .mdInlineCode: true], range: absolute(inner))
             hide(storage, absolute(NSRange(location: match.range.location, length: ticks)))
             hide(storage, absolute(NSRange(location: NSMaxRange(inner), length: ticks)))
@@ -372,10 +382,10 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         }
 
         let emphasis: [(NSRegularExpression, Int, (NSRange) -> Void)] = [
-            (Self.boldItalic, 3, { self.addTraits([.bold, .italic], storage, absolute($0)) }),
-            (Self.bold, 2, { self.addTraits(.bold, storage, absolute($0)) }),
-            (Self.italicStar, 1, { self.addTraits(.italic, storage, absolute($0)) }),
-            (Self.italicUnderscore, 1, { self.addTraits(.italic, storage, absolute($0)) }),
+            (Self.boldItalic, 3, { self.addTraits(bold: true, italic: true, storage, absolute($0)) }),
+            (Self.bold, 2, { self.addTraits(bold: true, italic: false, storage, absolute($0)) }),
+            (Self.italicStar, 1, { self.addTraits(bold: false, italic: true, storage, absolute($0)) }),
+            (Self.italicUnderscore, 1, { self.addTraits(bold: false, italic: true, storage, absolute($0)) }),
             (Self.strike, 2, { storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: absolute($0)) }),
         ]
         for (regex, markerLength, apply) in emphasis {
@@ -393,7 +403,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     }
 
     /// The destination of a link: `<a b.png>` or the first word of `a.png "title"`.
-    static func linkTarget(_ raw: String) -> String {
+    public static func linkTarget(_ raw: String) -> String {
         let target = raw.trimmingCharacters(in: .whitespaces)
         if target.hasPrefix("<"), let close = target.firstIndex(of: ">") {
             return String(target[target.index(after: target.startIndex)..<close])
@@ -406,12 +416,11 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         storage.addAttributes([.mdHidden: true, .foregroundColor: Theme.syntax], range: range)
     }
 
-    private func addTraits(_ traits: NSFontDescriptor.SymbolicTraits, _ storage: NSTextStorage, _ range: NSRange) {
+    private func addTraits(bold: Bool, italic: Bool, _ storage: NSTextStorage, _ range: NSRange) {
         guard range.length > 0 else { return }
         storage.enumerateAttribute(.font, in: range) { value, subrange, _ in
-            guard let font = value as? NSFont else { return }
-            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
-            storage.addAttribute(.font, value: NSFont(descriptor: descriptor, size: font.pointSize) ?? font, range: subrange)
+            guard let font = value as? PlatformFont else { return }
+            storage.addAttribute(.font, value: font.adding(bold: bold, italic: italic), range: subrange)
         }
     }
 

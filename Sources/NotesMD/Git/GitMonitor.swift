@@ -1,4 +1,5 @@
 import Foundation
+import NotesMDCore
 
 /// What a file is compared against to show its changes.
 enum GitBase: Equatable, Sendable {

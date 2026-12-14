@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 final class GitStatusTests: XCTestCase {
     private func parse(_ entries: [String]) -> GitStatus {

@@ -1,40 +1,41 @@
-import AppKit
+import Foundation
+import CoreGraphics
 
 /// The colors of a theme. Each one has a light and a dark variant, picked by the appearance.
-struct Palette: Sendable {
-    let id: String
-    let name: String
-    let background: NSColor
-    let text: NSColor
-    let secondaryText: NSColor
+public struct Palette: @unchecked Sendable {
+    public let id: String
+    public let name: String
+    public let background: PlatformColor
+    public let text: PlatformColor
+    public let secondaryText: PlatformColor
     /// Markdown syntax shown on the line being edited, and other quiet marks.
-    let syntax: NSColor
-    let link: NSColor
+    public let syntax: PlatformColor
+    public let link: PlatformColor
     /// Checked checkboxes and the insertion point.
-    let accent: NSColor
-    let codeBackground: NSColor
-    let quoteBar: NSColor
-    let rule: NSColor
-    let checkboxBorder: NSColor
+    public let accent: PlatformColor
+    public let codeBackground: PlatformColor
+    public let quoteBar: PlatformColor
+    public let rule: PlatformColor
+    public let checkboxBorder: PlatformColor
     /// Selected text; nil keeps the system's selection color.
-    let selection: NSColor?
+    public let selection: PlatformColor?
 
-    static let all: [Palette] = [.system, .emerald, .paper, .ocean]
+    public static let all: [Palette] = [.system, .emerald, .paper, .ocean]
 
-    static func named(_ id: String?) -> Palette {
+    public static func named(_ id: String?) -> Palette {
         all.first { $0.id == id } ?? .system
     }
 
     /// The system's own colors, following the accent color chosen in System Settings.
-    static let system = Palette(
+    public static let system = Palette(
         id: "system",
         name: "Default",
-        background: .textBackgroundColor,
-        text: .labelColor,
-        secondaryText: .secondaryLabelColor,
-        syntax: .tertiaryLabelColor,
-        link: .linkColor,
-        accent: .controlAccentColor,
+        background: .platformBackground,
+        text: .platformText,
+        secondaryText: .platformSecondaryText,
+        syntax: .platformTertiaryText,
+        link: .platformLink,
+        accent: .platformAccent,
         codeBackground: dynamic(light: gray(0, 0.045), dark: gray(1, 0.07)),
         quoteBar: dynamic(light: gray(0, 0.16), dark: gray(1, 0.22)),
         rule: dynamic(light: gray(0, 0.13), dark: gray(1, 0.18)),
@@ -43,7 +44,7 @@ struct Palette: Sendable {
     )
 
     /// Cool greens, to match the icon.
-    static let emerald = Palette(
+    public static let emerald = Palette(
         id: "emerald",
         name: "Emerald",
         background: dynamic(light: rgb(0xF6FBF8), dark: rgb(0x0F1915)),
@@ -60,7 +61,7 @@ struct Palette: Sendable {
     )
 
     /// Warm paper and brown ink, easy on the eyes for long writing.
-    static let paper = Palette(
+    public static let paper = Palette(
         id: "paper",
         name: "Paper",
         background: dynamic(light: rgb(0xFBF6EC), dark: rgb(0x1D1A16)),
@@ -77,7 +78,7 @@ struct Palette: Sendable {
     )
 
     /// Crisp blues.
-    static let ocean = Palette(
+    public static let ocean = Palette(
         id: "ocean",
         name: "Ocean",
         background: dynamic(light: rgb(0xF5F8FC), dark: rgb(0x0E141D)),
@@ -93,69 +94,22 @@ struct Palette: Sendable {
         selection: dynamic(light: rgb(0x60A5FA, 0.30), dark: rgb(0x60A5FA, 0.30))
     )
 
-    private static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
-        NSColor(
-            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha
-        )
+    private static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> PlatformColor {
+        let red = CGFloat((hex >> 16) & 0xFF) / 255
+        let green = CGFloat((hex >> 8) & 0xFF) / 255
+        let blue = CGFloat(hex & 0xFF) / 255
+        #if canImport(AppKit)
+        return PlatformColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+        #else
+        return PlatformColor(red: red, green: green, blue: blue, alpha: alpha)
+        #endif
     }
 
-    private static func gray(_ white: CGFloat, _ alpha: CGFloat) -> NSColor {
-        NSColor(white: white, alpha: alpha)
+    private static func gray(_ white: CGFloat, _ alpha: CGFloat) -> PlatformColor {
+        PlatformColor(white: white, alpha: alpha)
     }
 
-    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        }
-    }
-}
-
-/// The theme and appearance chosen in Settings, saved between launches.
-@MainActor
-enum ThemeSettings {
-    enum Appearance: String, CaseIterable {
-        case system, light, dark
-
-        var title: String {
-            switch self {
-            case .system: "Automatic"
-            case .light: "Light"
-            case .dark: "Dark"
-            }
-        }
-    }
-
-    static let didChange = Notification.Name("NotesMDThemeDidChange")
-    private static let themeKey = "theme"
-    private static let appearanceKey = "appearance"
-
-    static var palette: Palette {
-        get { Palette.named(UserDefaults.standard.string(forKey: themeKey)) }
-        set {
-            UserDefaults.standard.set(newValue.id, forKey: themeKey)
-            apply()
-        }
-    }
-
-    static var appearance: Appearance {
-        get { Appearance(rawValue: UserDefaults.standard.string(forKey: appearanceKey) ?? "") ?? .system }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: appearanceKey)
-            apply()
-        }
-    }
-
-    /// Makes the saved choices current and tells the views to redraw with them.
-    static func apply() {
-        Theme.palette = palette
-        switch appearance {
-        case .system: NSApp.appearance = nil
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
-        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
-        }
-        NotificationCenter.default.post(name: didChange, object: nil)
+    private static func dynamic(light: PlatformColor, dark: PlatformColor) -> PlatformColor {
+        PlatformColor.dynamic(light: light, dark: dark)
     }
 }

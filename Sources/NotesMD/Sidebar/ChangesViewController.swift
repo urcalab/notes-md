@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The files changed since the last commit. Selecting one shows its changes; double-clicking
 /// opens it for editing.

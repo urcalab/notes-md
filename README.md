@@ -2,11 +2,11 @@
 
 # Notes MD
 
-A native Markdown editor for macOS, in the spirit of Notes. Open a folder: its files are on the left, and the note you pick is on the right, already formatted (headings, bold, lists, tasks, quotes, code, links, images). The Markdown syntax shows, dimmed, only on the line with the cursor. Files are saved exactly as you wrote them: Notes MD never reformats your Markdown.
+A native Markdown editor for macOS and iOS, in the spirit of Notes. Open a folder: its files are on the left, and the note you pick is on the right, already formatted (headings, bold, lists, tasks, quotes, code, links, images). The Markdown syntax shows, dimmed, only on the line with the cursor. Files are saved exactly as you wrote them: Notes MD never reformats your Markdown.
 
-In a Git repository it also shows what changed since the last commit.
+Your notes live in GitHub repositories instead of iCloud. The Mac and the iPhone keep them in sync on their own: no commit or push buttons, and when both change the same lines, both versions are kept. On the Mac it also shows what changed since the last commit.
 
-Swift and AppKit, no dependencies. The app is about 0.7 MB.
+Swift, AppKit and UIKit, no dependencies. The Mac app is about 0.7 MB.
 
 ![Notes MD with a folder of notes, a note with a list, tasks and an image, and changes since the last commit marked in the margin](docs/screenshot.png)
 
@@ -28,7 +28,26 @@ To open a folder from the terminal:
 open -a "Notes MD" ~/notes
 ```
 
-## Use
+## iPhone and iPad
+
+Open `iOS/NotesMD.xcodeproj` in Xcode, pick your iPhone and press Run. The project uses the Urcalab team; change it under Signing & Capabilities for another account.
+
+The first time, the app asks for a GitHub token. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to your notes repositories and the **Contents: Read and write** permission. It's kept in the iPhone's Keychain.
+
+Then add one or more repositories: each is a folder, as in Notes, with its notes newest first. Tap the compose button for a new note; its first line is its title and its file name. Swipe to delete. The keyboard bar makes checklists, lists, headings, bold, italic, and adds photos (stored as JPEG in an `assets` folder next to the note). The notes are also in the Files app, under On My iPhone › Notes MD.
+
+## Sync
+
+Each repository syncs its default branch with GitHub:
+
+- **iPhone:** when the app opens or comes back, a few seconds after a note is saved, on pull to refresh, and when leaving the app. It talks to GitHub's API: there's no git on iOS. Each sync makes at most one commit, like "Update ideas.md from iPhone".
+- **Mac:** turn it on per folder with File › Sync with GitHub. Then the folder syncs when it opens, a few seconds after changes stop, every minute while the app is in front, and with ⌥⌘S. It uses the git on your Mac and its credentials, and makes commits like "Update ideas.md from Mac". The bar under the note shows when it last synced; click it to sync now.
+
+When a note changed on both sides, the changes are merged line by line. When both changed the same lines, the version from GitHub stays in the note and the other is kept next to it, as "ideas (iPhone conflict).md" or "ideas (Mac conflict).md". Nothing is lost, and nothing waits for you to resolve it.
+
+Files and folders whose name starts with a dot are left alone, as are files over 20 MB.
+
+## Use on the Mac
 
 | Action | How |
 | --- | --- |
@@ -47,6 +66,7 @@ open -a "Notes MD" ~/notes
 | Discard a change | The ↩ arrow next to it in Changes, or right-click |
 | Hide the sidebar | ⌃⌘S |
 | Theme and appearance | Notes MD › Settings… (⌘,) |
+| Sync with GitHub | File › Sync with GitHub, then ⌥⌘S to sync now |
 
 Return continues lists, tasks and quotes; on an empty item it ends the list. Tab and ⇧Tab change an item's level.
 
@@ -68,9 +88,11 @@ When the folder is inside a Git repository:
 - The arrow next to a change discards it, after asking: the file goes back to how it was in the last commit, and a copy of your version goes to the Trash. A new file goes to the Trash. Conflicts are left to Git.
 - The toolbar shows the branch, and how far it is ahead of or behind its upstream.
 
-Notes MD reads the repository with `git status` and `git show`, without taking Git's locks. It only changes the repository when you discard a change (`git restore`, or `git rm --cached` for a new file), and never stages or commits.
+Notes MD reads the repository with `git status` and `git show`, without taking Git's locks. Without sync, it only changes the repository when you discard a change (`git restore`, or `git rm --cached` for a new file). With sync on, it also commits, pulls and pushes, as described above.
 
 ## How it works
+
+The code shared by both apps is the `NotesMDCore` library; the Mac app is `Sources/NotesMD` and the iOS app is `iOS/NotesMD`.
 
 - `MarkdownStyler` formats the text after each edit. It restyles only the lines you touched, plus the ones whose kind changes (for example, when a code block opens).
 - `MarkdownLayoutManager` (TextKit 1) gives the syntax zero width outside the active line, and draws code backgrounds, quote bars, rules, checkboxes and images.
@@ -79,6 +101,7 @@ Notes MD reads the repository with `git status` and `git show`, without taking G
 - `GitMonitor` keeps `git status` current; `LineDiff` compares a file with its committed version, for the margin marks and for `DiffViewController`.
 - `ImageImporter` stores dropped images; `ImageStore` loads them at display size.
 - `Palette` defines the themes; `ThemeSettings` saves the choice and tells the views to redraw.
+- `RepoSync` syncs a folder with GitHub's API: it remembers the blob each file had at the last sync, sends one commit with what changed here, and merges with `Merge3`. `GitSync` does the same on the Mac with git. `SaveMerge` merges when an editor saves over a file that a sync changed.
 - `Tools/make-icon.swift` draws the icon (`swift Tools/make-icon.swift Resources/AppIcon.icns`).
 
 ## Contributing
@@ -89,11 +112,19 @@ Issues and pull requests are welcome. Run the tests before sending a change:
 swift test
 ```
 
-To see how the app looks without opening it, render snapshots of the window to PNG files:
+The sync tests run against a fake GitHub API backed by a real bare repository, so the Mac's git and the iPhone's sync work on the same commits. To also read a real repository on GitHub:
+
+```sh
+NOTESMD_GITHUB_TOKEN=$(gh auth token) swift test --filter LiveGitHubTests
+```
+
+To see how the Mac app looks without opening it, render snapshots of the window to PNG files:
 
 ```sh
 NOTESMD_SNAPSHOT_DIR=/tmp/notesmd swift test --filter SnapshotTests
 ```
+
+The iOS app has a screenshot mode with sample notes, in Debug builds: `xcrun simctl launch booted cl.urcalab.notesmd -screenshot folders|notes|editor|editing|settings`.
 
 ## License
 

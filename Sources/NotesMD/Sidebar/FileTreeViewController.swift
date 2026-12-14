@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The folder tree. Clicking a file opens it; the context menu (and Return, ⌘⌫) create,
 /// rename and trash files and folders.

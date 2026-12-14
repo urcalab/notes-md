@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// Settings (⌘,): the color theme and whether the app is light, dark or follows the system.
 final class SettingsWindowController: NSWindowController {

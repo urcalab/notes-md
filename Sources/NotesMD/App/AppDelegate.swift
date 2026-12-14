@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -38,10 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidBecomeActive(_ notification: Notification) {
         // Catch up with commits or checkouts made while Notes MD was in the background.
         windowController?.git.refresh()
+        windowController?.sync.appDidBecomeActive()
     }
 
     func applicationWillResignActive(_ notification: Notification) {
         windowController?.editor.saveNow()
+        windowController?.sync.appWillResignActive()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -2,10 +2,15 @@ import Foundation
 
 /// Text edits that keep lists and quotes going while typing: Return continues them, and Tab and
 /// Shift-Tab nest list items. Pure functions over the text, so they can be tested without a view.
-enum ListEditing {
-    struct Edit: Equatable {
-        var range: NSRange
-        var text: String
+public enum ListEditing {
+    public struct Edit: Equatable {
+        public var range: NSRange
+        public var text: String
+
+        public init(range: NSRange, text: String) {
+            self.range = range
+            self.text = text
+        }
     }
 
     static let item = try! NSRegularExpression(pattern: #"^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\](?:[ \t]+|$))?"#)
@@ -13,7 +18,7 @@ enum ListEditing {
 
     /// The edit Return should make on a list or quote line, or nil for a plain newline.
     /// On an empty item it removes the marker, which ends the list.
-    static func newline(in text: NSString, selection: NSRange) -> Edit? {
+    public static func newline(in text: NSString, selection: NSRange) -> Edit? {
         guard selection.length == 0 else { return nil }
         let content = lineContent(in: text, at: selection.location)
         let line = text.substring(with: content) as NSString
@@ -50,7 +55,7 @@ enum ListEditing {
 
     /// Edits that indent (or outdent) every line of the selection by one tab, if they are all
     /// list items. Nil otherwise, so Tab inserts a tab as usual. Edits are in ascending order.
-    static func indent(in text: NSString, selection: NSRange, outdent: Bool) -> [Edit]? {
+    public static func indent(in text: NSString, selection: NSRange, outdent: Bool) -> [Edit]? {
         var edits: [Edit] = []
         var location = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
         let end = max(NSMaxRange(selection), location)
@@ -74,7 +79,7 @@ enum ListEditing {
     }
 
     /// Where a location ends up after `edits` (ascending, in the original text's coordinates).
-    static func map(_ location: Int, through edits: [Edit]) -> Int {
+    public static func map(_ location: Int, through edits: [Edit]) -> Int {
         var delta = 0
         for edit in edits {
             if location < edit.range.location { break }

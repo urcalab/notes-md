@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The menu bar, built in code. Actions without a target go up the responder chain to the text
 /// view, the split view controller or, for file commands, the app delegate.
@@ -26,6 +27,9 @@ enum MainMenu {
             item("Open Folder…", #selector(AppDelegate.openFolder(_:)), "o"),
             .separator(),
             item("Move to Trash", #selector(MainWindowController.moveToTrash(_:))),
+            .separator(),
+            item("Sync with GitHub", #selector(MainWindowController.toggleSync(_:))),
+            item("Sync Now", #selector(MainWindowController.syncNow(_:)), "s", [.command, .option]),
             .separator(),
             item("Save", #selector(AppDelegate.saveDocument(_:)), "s"),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),

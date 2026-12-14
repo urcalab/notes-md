@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import NotesMDCore
 
 /// Reports the paths that change anywhere under some folders, using FSEvents on the main queue.
 final class FolderWatcher {

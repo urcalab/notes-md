@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 final class MarkdownStylerTests: XCTestCase {
     private var styler: MarkdownStyler!

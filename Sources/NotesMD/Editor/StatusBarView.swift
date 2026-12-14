@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The thin bar under the editor, like VS Code's status bar: how many words the note has (or
 /// the selection, when there is one) and where the cursor is.
@@ -7,6 +8,10 @@ final class StatusBarView: NSView {
 
     private let words = NSTextField(labelWithString: "")
     private let position = NSTextField(labelWithString: "")
+    private let sync = NSButton(title: "", target: nil, action: nil)
+    private var wordsAfterSync: NSLayoutConstraint!
+    private var wordsAtStart: NSLayoutConstraint!
+    var onSyncClick: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -18,8 +23,20 @@ final class StatusBarView: NSView {
         }
         position.alignment = .right
         position.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sync.isBordered = false
+        sync.imagePosition = .imageLeading
+        sync.font = .systemFont(ofSize: 11)
+        sync.target = self
+        sync.action = #selector(syncClicked(_:))
+        sync.isHidden = true
+        sync.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(sync)
+        wordsAtStart = words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
+        wordsAfterSync = words.leadingAnchor.constraint(equalTo: sync.trailingAnchor, constant: 16)
         NSLayoutConstraint.activate([
-            words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            sync.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            sync.centerYAnchor.constraint(equalTo: centerYAnchor),
+            wordsAtStart,
             words.centerYAnchor.constraint(equalTo: centerYAnchor),
             position.leadingAnchor.constraint(greaterThanOrEqualTo: words.trailingAnchor, constant: 12),
             position.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -30,6 +47,27 @@ final class StatusBarView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    /// Shows the sync state, or hides it when the folder doesn't sync.
+    func showSync(symbol: String?, text: String, help: String) {
+        sync.isHidden = symbol == nil
+        wordsAtStart.isActive = sync.isHidden
+        wordsAfterSync.isActive = !sync.isHidden
+        guard let symbol else { return }
+        sync.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular))
+        sync.attributedTitle = NSAttributedString(string: " " + text, attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: Theme.secondaryText,
+        ])
+        sync.contentTintColor = symbol.hasPrefix("exclamation") ? .systemOrange : Theme.secondaryText
+        sync.toolTip = help
+    }
+
+    var syncText: String { sync.isHidden ? "" : sync.attributedTitle.string.trimmingCharacters(in: .whitespaces) }
+
+    @objc private func syncClicked(_ sender: Any?) {
+        onSyncClick?()
     }
 
     var wordsText: String { words.stringValue }

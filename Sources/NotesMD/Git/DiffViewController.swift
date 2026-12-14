@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 extension GitChange {
     var color: NSColor {

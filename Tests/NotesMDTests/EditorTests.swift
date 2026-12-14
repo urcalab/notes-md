@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 @MainActor
 final class EditorTests: XCTestCase {

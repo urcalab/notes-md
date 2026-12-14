@@ -3,17 +3,26 @@ import PackageDescription
 
 let package = Package(
     name: "NotesMD",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    products: [
+        // The Markdown editor, the diff and GitHub sync, shared by the Mac and iOS apps.
+        .library(name: "NotesMDCore", targets: ["NotesMDCore"]),
+    ],
     targets: [
+        .target(
+            name: "NotesMDCore",
+            path: "Sources/NotesMDCore"
+        ),
         .executableTarget(
             name: "NotesMD",
+            dependencies: ["NotesMDCore"],
             path: "Sources/NotesMD",
             // Smallest code over fastest code. SwiftPM already dead-strips release builds.
             swiftSettings: [.unsafeFlags(["-Osize"], .when(configuration: .release))]
         ),
         .testTarget(
             name: "NotesMDTests",
-            dependencies: ["NotesMD"],
+            dependencies: ["NotesMD", "NotesMDCore"],
             path: "Tests/NotesMDTests"
         ),
     ]

@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 /// Renders the main window to PNG files for a visual check. Skipped unless NOTESMD_SNAPSHOT_DIR
 /// names the folder to write them to:

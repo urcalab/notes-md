@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 /// Discarding changes, against a real repository in a temporary folder.
 @MainActor

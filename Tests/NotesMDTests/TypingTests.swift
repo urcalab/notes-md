@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import NotesMD
+@testable import NotesMDCore
 
 /// Typing with everything running: autosave, the folder watcher and Git.
 @MainActor

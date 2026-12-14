@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 import UniformTypeIdentifiers
 
 /// A text view that keeps its text in a readable column, centered when the window is wide.

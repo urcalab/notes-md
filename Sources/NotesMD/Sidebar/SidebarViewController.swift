@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The left column: the folder tree, and in a Git repository a second tab with the changes.
 final class SidebarViewController: NSViewController {

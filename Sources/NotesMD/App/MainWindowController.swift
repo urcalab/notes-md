@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// The single window: the sidebar (files and, in a Git repository, changes) on the left, the
 /// editor on the right.
@@ -6,6 +7,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     let sidebar = SidebarViewController()
     let editor = EditorViewController()
     let git = GitMonitor()
+    let sync = SyncController()
     private(set) var folderURL: URL?
     private var watcher: FolderWatcher?
 
@@ -64,6 +66,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         editor.onFileChange = { [weak self] url in self?.fileDidChange(url) }
         editor.onOpenFile = { [weak self] url in self?.editFile(url, reveal: true) }
         git.onChange = { [weak self] in self?.gitDidChange() }
+        sync.onStatusChange = { [weak self] in self?.updateSyncStatus() }
+        sync.willSync = { [weak self] in self?.editor.saveNow() }
+        sync.didSync = { [weak self] outcome in self?.syncDidBringChanges(outcome) }
         updateTitle()
         updateToolbar()
     }
@@ -81,6 +86,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         folderURL = folder
         editor.gitBase = nil
         editor.folderURL = folder
+        Task { await sync.setRepository(nil) }
         editor.close()
         sidebar.hasFolder = true
         sidebar.files.gitStatus = nil
@@ -106,6 +112,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             if let gitDirectory = self.git.gitDirectoryOutsideFolder { self.watch([folder, gitDirectory]) }
             self.editor.gitBase = { [weak self] url in await self?.git.base(for: url) ?? .none }
             self.editor.gitDidChange()
+            await self.sync.setRepository(self.git.repository?.root)
         }
     }
 
@@ -152,6 +159,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebar.files.refresh(changedPaths: changed)
         editor.filesChanged(changed)
         git.refresh()
+        // Our own commits touch the git directory; only changes to files should trigger a sync.
+        let gitDirectory = git.repository?.gitDirectory.path
+        if changed.contains(where: { path in gitDirectory.map { !path.hasPrefix($0) } ?? true }) {
+            sync.filesChanged()
+        }
     }
 
     private func gitDidChange() {
@@ -180,6 +192,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             window.representedURL = nil
             window.subtitle = ""
         }
+    }
+
+    // MARK: Sync with GitHub
+
+    private func updateSyncStatus() {
+        let label = sync.label
+        editor.showSync(symbol: label?.symbol, text: label?.text ?? "", help: label?.help ?? "") { [weak self] in
+            guard let self else { return }
+            if self.sync.isEnabled { self.sync.syncNow() } else { self.toggleSync(nil) }
+        }
+    }
+
+    private func syncDidBringChanges(_ outcome: GitSync.Outcome) {
+        sidebar.files.reload()
+        git.refresh()
+        guard let root = sync.root, !outcome.conflictCopies.isEmpty, let window else { return }
+        let alert = NSAlert()
+        alert.messageText = outcome.conflictCopies.count == 1 ? "A note changed on both sides" : "Some notes changed on both sides"
+        alert.informativeText = "GitHub’s version is in the note. This Mac’s version is kept next to it:\n"
+            + outcome.conflictCopies.map { "• " + (($0 as NSString).lastPathComponent) }.joined(separator: "\n")
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window, completionHandler: nil)
+        if let first = outcome.conflictCopies.first { sidebar.files.select(root.appendingPathComponent(first)) }
+    }
+
+    @objc func toggleSync(_ sender: Any?) {
+        guard sync.isAvailable else { return }
+        sync.setEnabled(!sync.isEnabled)
+    }
+
+    @objc func syncNow(_ sender: Any?) {
+        sync.syncNow()
     }
 
     // MARK: Discarding changes
@@ -248,6 +292,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return git.isActive
         case #selector(moveToTrash(_:)):
             return folderURL != nil && sidebar.files.hasSelection
+        case #selector(toggleSync(_:)):
+            menuItem.state = sync.isEnabled ? .on : .off
+            return sync.isAvailable
+        case #selector(syncNow(_:)):
+            return sync.isEnabled
         case #selector(toggleComparison(_:)):
             menuItem.state = editor.isShowingChanges ? .on : .off
             return canCompare

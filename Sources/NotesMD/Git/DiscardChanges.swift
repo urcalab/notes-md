@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// Discarding a file's changes since the last commit, with a way back: whatever is thrown away
 /// goes to the Trash first.

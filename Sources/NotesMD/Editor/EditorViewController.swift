@@ -1,4 +1,5 @@
 import AppKit
+import NotesMDCore
 
 /// Shows one file at a time and saves it on its own: shortly after typing stops, when switching
 /// files, and when the app goes to the background or quits.
@@ -188,6 +189,12 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     var statusText: (words: String, position: String) { (statusBar.wordsText, statusBar.positionText) }
+    var syncText: String { statusBar.syncText }
+
+    func showSync(symbol: String?, text: String, help: String, onClick: @escaping () -> Void) {
+        statusBar.onSyncClick = onClick
+        statusBar.showSync(symbol: symbol, text: text, help: help)
+    }
 
     // MARK: Images
 
@@ -323,9 +330,17 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         saveTimer?.invalidate()
         saveTimer = nil
         guard isDirty, let url = fileURL else { return }
-        let text = textView.string
         do {
+            // A sync (or another app) may have changed the file since it was read: keep both.
+            var text = textView.string
+            switch SaveMerge.resolve(base: savedText, ours: text, disk: try? Self.read(url)) {
+            case .write(let merged):
+                text = merged
+            case .conflict(_, let theirs):
+                try Self.write(theirs, to: SaveMerge.conflictCopy(of: url, device: "Mac"))
+            }
             try Self.write(text, to: url)
+            if text != textView.string { replaceTextKeepingPosition(with: text) }
             savedText = text
             isDirty = false
             reportedSaveError = false
@@ -353,6 +368,23 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         let temporary = scratch.appendingPathComponent(target.lastPathComponent)
         try data.write(to: temporary)
         _ = try fileManager.replaceItemAt(target, withItemAt: temporary)
+    }
+
+    /// Shows text merged with changes from disk, keeping the cursor on its line, as an edit
+    /// that can be undone.
+    private func replaceTextKeepingPosition(with text: String) {
+        guard let storage = textView.textStorage else { return }
+        let selection = textView.selectedRange()
+        let whole = NSRange(location: 0, length: storage.length)
+        guard textView.shouldChangeText(in: whole, replacementString: text) else { return }
+        storage.replaceCharacters(in: whole, with: text)
+        styler.flush(storage)
+        let length = (text as NSString).length
+        textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+        textView.didChangeText()
+        // The merge isn't a new change to save.
+        saveTimer?.invalidate()
+        saveTimer = nil
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? {
