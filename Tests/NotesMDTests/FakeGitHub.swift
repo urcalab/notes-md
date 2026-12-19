@@ -16,6 +16,7 @@ final class FakeGitHub: @unchecked Sendable {
     let lock = NSLock()
     /// Called once before the next branch update, to simulate a push that lands meanwhile.
     var beforeNextRefUpdate: (() -> Void)?
+    var beforeNextBlobDownload: (() throws -> Void)?
     private(set) var requests: [String] = []
 
     /// A bare repository with one commit holding `files`.
@@ -132,6 +133,10 @@ final class FakeGitHub: @unchecked Sendable {
                 return (200, ["sha": last, "tree": entries, "truncated": false])
             }
             if method == "GET", git.count == 2, git[0] == "blobs" {
+                if let hook = beforeNextBlobDownload {
+                    beforeNextBlobDownload = nil
+                    try hook()
+                }
                 let data = try Self.git(["--git-dir", bare.path, "cat-file", "blob", last])
                 // GitHub wraps base64 in lines.
                 let options: Data.Base64EncodingOptions = [.lineLength64Characters, .endLineWithLineFeed]

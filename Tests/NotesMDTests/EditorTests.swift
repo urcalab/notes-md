@@ -61,6 +61,34 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(textView.string, "b")
     }
 
+    func testMovingAnOpenNoteKeepsItsUnsavedEdits() throws {
+        let note = try makeFile("ideas.md", "hello").canonical
+        let root = folder.canonical
+        let subfolder = root.appendingPathComponent("diary")
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        let (editor, textView) = try openEditor(note)
+        type("!", in: textView)
+
+        let tree = FileTreeViewController()
+        let window = NSWindow(contentViewController: tree)
+        defer { window.close() }
+        tree.setRoot(root)
+        tree.onItemMoved = { editor.itemMoved(from: $0, to: $1) }
+        let destination = try XCTUnwrap(FileNode.moveDestination(for: note, into: subfolder.canonical, under: root))
+        try tree.moveItem(from: note, to: destination)
+        editor.saveNow()
+
+        XCTAssertEqual(editor.fileURL, destination)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "hello!")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
+        XCTAssertTrue(tree.hasSelection)
+        XCTAssertEqual(FileNode.moveDestination(for: destination, into: root, under: root), note)
+        XCTAssertNil(FileNode.moveDestination(for: destination, into: subfolder.canonical, under: root))
+        XCTAssertNil(FileNode.moveDestination(for: subfolder.canonical, into: subfolder.canonical, under: root))
+        try Data("existing".utf8).write(to: note)
+        XCTAssertNil(FileNode.moveDestination(for: destination, into: root, under: root))
+    }
+
     func testSavingKeepsPermissions() throws {
         let url = try makeFile("privado.md", "x")
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

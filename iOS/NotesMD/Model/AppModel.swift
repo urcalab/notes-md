@@ -31,11 +31,13 @@ final class AppModel {
 
     private var syncs: [String: RepoSync] = [:]
     private var pending: [String: Task<Void, Never>] = [:]
-    private var running = Set<String>()
+    private var running: [String: Task<Void, Never>] = [:]
     private var again = Set<String>()
     private var lastSynced: [String: Date] = [:]
+    private let openEditors = NSHashTable<NoteEditorController>.weakObjects()
 
     static let saveSyncDelay: Duration = .seconds(4)
+    static let pullInterval: Duration = .seconds(60)
     static let themeDidChange = Notification.Name("NotesMDThemeDidChange")
     private static let repositoriesKey = "repositories"
     private static let paletteKey = "theme"
@@ -102,11 +104,18 @@ final class AppModel {
     func remove(_ repository: GitHubRepository) {
         repositories.removeAll { $0.id == repository.id }
         save()
-        pending[repository.id]?.cancel()
+        pending.removeValue(forKey: repository.id)?.cancel()
+        again.remove(repository.id)
         syncs[repository.id] = nil
         status[repository.id] = nil
-        try? FileManager.default.removeItem(at: folder(for: repository))
-        try? FileManager.default.removeItem(at: stateFolder(for: repository))
+        lastSynced[repository.id] = nil
+        let inFlight = running[repository.id]
+        Task {
+            await inFlight?.value
+            guard !contains(repository) else { return }
+            try? FileManager.default.removeItem(at: folder(for: repository))
+            try? FileManager.default.removeItem(at: stateFolder(for: repository))
+        }
         revision += 1
     }
 
@@ -120,32 +129,73 @@ final class AppModel {
 
     // MARK: Sync
 
-    func syncAll() async {
+    func editorDidOpen(_ editor: NoteEditorController) { openEditors.add(editor) }
+
+    func editorDidClose(_ editor: NoteEditorController) { openEditors.remove(editor) }
+
+    private func contains(_ repository: GitHubRepository) -> Bool {
+        repositories.contains { $0.id == repository.id }
+    }
+
+    /// Syncs on activation, then catches up periodically while the scene stays active.
+    func syncWhileActive() async {
+        while !Task.isCancelled {
+            await syncAll()
+            do { try await Task.sleep(for: Self.pullInterval) } catch { return }
+        }
+    }
+
+    func syncAll(backgroundRefresh: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
             for repository in repositories {
-                group.addTask { await self.sync(repository) }
+                group.addTask { await self.sync(repository, backgroundRefresh: backgroundRefresh) }
             }
         }
     }
 
     /// Syncs shortly, so a burst of saves makes one commit.
     func syncSoon(_ repository: GitHubRepository, after delay: Duration = AppModel.saveSyncDelay) {
+        guard contains(repository) else { return }
         pending[repository.id]?.cancel()
         pending[repository.id] = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled else { return }
-            await self?.sync(repository)
+            guard !Task.isCancelled, let self else { return }
+            self.pending[repository.id] = nil
+            await self.sync(repository)
         }
     }
 
-    func sync(_ repository: GitHubRepository) async {
-        guard screenshotNote == nil else { return }
-        guard repositories.contains(where: { $0.id == repository.id }), let token = Keychain.token() else { return }
-        if running.contains(repository.id) {
+    func sync(_ repository: GitHubRepository, backgroundRefresh: Bool = false) async {
+        guard !Task.isCancelled, screenshotNote == nil, contains(repository), hasToken else { return }
+        if let worker = running[repository.id] {
+            if backgroundRefresh { return }
             again.insert(repository.id)
+            await worker.value
             return
         }
-        running.insert(repository.id)
+        let worker = Task {
+            await syncOnce(repository, onlyIfLocalChanges: backgroundRefresh)
+            while !Task.isCancelled, again.remove(repository.id) != nil {
+                await syncOnce(repository)
+            }
+            running[repository.id] = nil
+            if again.remove(repository.id) != nil { syncSoon(repository, after: .zero) }
+        }
+        running[repository.id] = worker
+        if backgroundRefresh {
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        } else {
+            await worker.value
+        }
+    }
+
+    private func syncOnce(_ repository: GitHubRepository, onlyIfLocalChanges: Bool = false) async {
+        guard contains(repository), let token = Keychain.token() else { return }
+        let previousStatus = status[repository.id]
         status[repository.id] = .syncing
         let sync = syncs[repository.id] ?? RepoSync(
             repository: repository,
@@ -156,15 +206,25 @@ final class AppModel {
         )
         syncs[repository.id] = sync
         do {
-            let result = try await sync.sync()
-            lastSynced[repository.id] = Date()
-            status[repository.id] = .idle(lastSynced: Date())
+            let result: SyncResult? = if onlyIfLocalChanges {
+                try await sync.syncLocalChanges()
+            } else {
+                try await sync.sync()
+            }
+            guard contains(repository) else { return }
+            guard let result else {
+                status[repository.id] = previousStatus
+                return
+            }
+            let now = Date()
+            lastSynced[repository.id] = now
+            status[repository.id] = .idle(lastSynced: now)
             if !result.changedLocally.isEmpty { revision += 1 }
         } catch {
-            status[repository.id] = .failed(error.localizedDescription)
+            if contains(repository) {
+                status[repository.id] = Task.isCancelled ? previousStatus : .failed(error.localizedDescription)
+            }
         }
-        running.remove(repository.id)
-        if again.remove(repository.id) != nil { await self.sync(repository) }
     }
 
     /// Lets syncs finish after the app leaves the screen.
@@ -174,8 +234,10 @@ final class AppModel {
         task.id = application.beginBackgroundTask(withName: "Sync notes") {
             MainActor.assumeIsolated { task.end() }
         }
+        for editor in openEditors.allObjects { editor.save() }
+        for scheduled in pending.values { scheduled.cancel() }
+        pending.removeAll()
         Task {
-            for repository in repositories { pending[repository.id]?.cancel() }
             await syncAll()
             task.end()
         }

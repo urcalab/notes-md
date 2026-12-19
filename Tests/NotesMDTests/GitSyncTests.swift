@@ -45,6 +45,29 @@ final class GitSyncTests: XCTestCase {
         XCTAssertEqual(try github.log(), ["Seed"])
     }
 
+    @MainActor
+    func testClosingWithADebouncedChangeCommitsAndPushesIt() async throws {
+        try FakeGitHub.git(["-C", mac.path, "config", "commit.gpgSign", "true"])
+        try FakeGitHub.git(["-C", mac.path, "config", "gpg.format", "openpgp"])
+        try FakeGitHub.git(["-C", mac.path, "config", "gpg.program", "/usr/bin/false"])
+        let controller = SyncController()
+        controller.appDidBecomeActive()
+        await controller.setRepository(mac)
+        controller.setEnabled(true)
+        defer { UserDefaults.standard.set(
+            UserDefaults.standard.stringArray(forKey: "syncedRepositories")?.filter { $0 != mac.path },
+            forKey: "syncedRepositories"
+        ) }
+        try write(mac, "draft.md", "saved just before quitting\n")
+        controller.filesChanged()
+
+        await controller.finishSyncing()
+
+        XCTAssertEqual(try github.log(), ["Add draft.md from Mac", "Seed"])
+        XCTAssertEqual(try github.file("draft.md"), "saved just before quitting\n")
+        XCTAssertEqual(try FakeGitHub.text(["-C", mac.path, "config", "commit.gpgSign"]), "true")
+    }
+
     func testMacToPhoneAndBack() async throws {
         let iphone = phone()
         _ = try await iphone.sync()

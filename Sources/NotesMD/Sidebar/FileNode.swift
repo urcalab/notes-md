@@ -24,6 +24,18 @@ final class FileNode {
         return children
     }
 
+    static func moveDestination(for source: URL, into folder: URL, under root: URL) -> URL? {
+        let parent = source.deletingLastPathComponent()
+        guard folder.path == folder.canonical.path, source.path.hasPrefix(root.path + "/"),
+              parent.path == parent.canonical.path,
+              folder.path == root.path || folder.path.hasPrefix(root.path + "/"),
+              parent.path != folder.path,
+              folder.path != source.path, !folder.path.hasPrefix(source.path + "/") else { return nil }
+        let destination = URL(fileURLWithPath: folder.path + "/" + source.lastPathComponent)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return nil }
+        return destination
+    }
+
     /// Visible entries of a folder: folders first, then files, in Finder order.
     /// Hidden files are skipped and packages (like .app) count as files.
     static func contents(of directory: URL) -> [(url: URL, isDirectory: Bool)] {

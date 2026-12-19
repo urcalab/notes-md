@@ -55,11 +55,20 @@ public actor RepoSync {
 
     // MARK: Sync
 
+    /// Skips the network when the local files still match the last sync.
+    public func syncLocalChanges() async throws -> SyncResult? {
+        if state.files.isEmpty, !FileManager.default.fileExists(atPath: folder.path) { return nil }
+        guard try scanLocalFiles() != state.files else { return nil }
+        return try await sync()
+    }
+
     public func sync() async throws -> SyncResult {
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: basesFolder, withIntermediateDirectories: true)
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             attempt += 1
             do {
                 return try await syncOnce()
@@ -76,7 +85,7 @@ public actor RepoSync {
         let commit = try await client.commit(head, in: repository)
         let remote = try await client.files(inTree: commit.tree, of: repository)
             .filter { Self.isSynced($0.key) && $0.value.size <= Self.maxFileSize }
-        let local = scanLocalFiles()
+        let local = try scanLocalFiles()
         let base = state.files
 
         var plan = Plan()
@@ -124,8 +133,8 @@ public actor RepoSync {
         // was, so the next sync sees the change on both sides and merges it.
         var extraBases: [String: Data] = [:]
         for (path, file) in plan.downloads {
-            guard localSha(path) == local[path] else { files[path] = base[path] ?? nil; continue }
             let data = try await client.blob(file.sha, in: repository)
+            guard localSha(path) == local[path] else { files[path] = base[path]; continue }
             try write(data, to: path, date: commit.date)
             result.changedLocally.insert(path)
         }
@@ -229,19 +238,27 @@ public actor RepoSync {
     }
 
     /// Blob SHAs of the local files that take part in sync.
-    private func scanLocalFiles() -> [String: String] {
+    private func scanLocalFiles() throws -> [String: String] {
         var files: [String: String] = [:]
-        let prefix = folder.canonical.path + "/"
+        var scanError: Error?
+        let directory = folder.canonical
+        let prefix = directory.path + "/"
         guard let enumerator = FileManager.default.enumerator(
-            at: folder.canonical, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]
-        ) else { return [:] }
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles],
+            errorHandler: { _, error in
+                scanError = error
+                return false
+            }
+        ) else { throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: directory]) }
         for case let file as URL in enumerator {
-            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, (values.fileSize ?? 0) <= Self.maxFileSize else { continue }
+            try Task.checkCancellation()
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, (values.fileSize ?? 0) <= Self.maxFileSize else { continue }
             let path = String(file.canonical.path.dropFirst(prefix.count))
-            guard Self.isSynced(path), let data = try? Data(contentsOf: file) else { continue }
-            files[path] = GitBlob.sha(of: data)
+            guard Self.isSynced(path) else { continue }
+            files[path] = GitBlob.sha(of: try Data(contentsOf: file))
         }
+        if let scanError { throw scanError }
         return files
     }
 

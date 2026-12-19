@@ -38,10 +38,10 @@ Then add one or more repositories: each is a folder, as in Notes, with its notes
 
 ## Sync
 
-Each repository syncs its default branch with GitHub:
+Open the same notes repository on both devices. On the Mac, use a branch that tracks the repository's default branch on GitHub.
 
-- **iPhone:** when the app opens or comes back, a few seconds after a note is saved, on pull to refresh, and when leaving the app. It talks to GitHub's API: there's no git on iOS. Each sync makes at most one commit, like "Update ideas.md from iPhone".
-- **Mac:** turn it on per folder with File › Sync with GitHub. Then the folder syncs when it opens, a few seconds after changes stop, every minute while the app is in front, and with ⌥⌘S. It uses the git on your Mac and its credentials, and makes commits like "Update ideas.md from Mac". The bar under the note shows when it last synced; click it to sync now.
+- **iPhone:** adding a repository enables automatic sync. It runs after a save, when the app opens or goes to the background, and every minute while active. With Background App Refresh enabled, Notes MD also requests a background run after five minutes and uploads pending edits when iOS grants time. iOS controls the actual schedule. Each sync makes at most one commit through GitHub's API, like "Update ideas.md from iPhone". Offline edits stay on the phone until a sync succeeds.
+- **Mac:** turn on File › Sync with GitHub once per repository. Notes MD commits a few seconds after changes stop and uses your Mac's Git credentials to push. Automatic commits are unsigned so they can run unattended. While Notes MD is open, it checks every minute in front and every five minutes in the background. A periodic check only commits if files changed and only pushes if there are local commits to send. Local commits made offline are pushed on the next successful sync. The bar under the note shows the last sync and lets you sync on demand.
 
 When a note changed on both sides, the changes are merged line by line. When both changed the same lines, the version from GitHub stays in the note and the other is kept next to it, as "ideas (iPhone conflict).md" or "ideas (Mac conflict).md". Nothing is lost, and nothing waits for you to resolve it.
 
@@ -54,6 +54,7 @@ Files and folders whose name starts with a dot are left alone, as are files over
 | Open a folder | ⌘O |
 | New note / folder | ⌘N / ⇧⌘N, the buttons under the file tree, or right-click |
 | Rename | Return on the file, or right-click |
+| Move a file or folder | Drag it onto a folder in the tree, or onto the empty area to move it to the root |
 | Move to Trash | ⌘⌫ in the tree, the trash button under it, or File › Move to Trash |
 | Go to the editor | Double-click the file |
 | Bold / italic | ⌘B / ⌘I |

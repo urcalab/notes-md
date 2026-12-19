@@ -26,6 +26,7 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
     private var focusEditorAfterRename = false
 
     private static let expandedKey = "expandedFolders"
+    private static let movedItemType = NSPasteboard.PasteboardType("cl.urcalab.notesmd.file-tree-item")
 
     // MARK: View
 
@@ -43,6 +44,9 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         outlineView.target = self
         outlineView.action = #selector(rowClicked(_:))
         outlineView.doubleAction = #selector(rowDoubleClicked(_:))
+        outlineView.registerForDraggedTypes([Self.movedItemType])
+        outlineView.setDraggingSourceOperationMask(.move, forLocal: true)
+        outlineView.setDraggingSourceOperationMask([], forLocal: false)
         let menu = NSMenu()
         menu.delegate = self
         outlineView.menu = menu
@@ -92,7 +96,8 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         expandedPaths = expanded
         restoreExpansion(of: root)
         if let selected, let node = node(for: selected) {
-            outlineView.selectRowIndexes([outlineView.row(forItem: node)], byExtendingSelection: false)
+            let row = outlineView.row(forItem: node)
+            if row >= 0 { outlineView.selectRowIndexes([row], byExtendingSelection: false) }
         }
     }
 
@@ -228,6 +233,44 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         cell.configure(name: node.name, symbol: symbol, change: change, isFolder: node.isDirectory)
         cell.onDiscard = nil
         return cell
+    }
+
+    // MARK: Dragging
+
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
+        guard renaming == nil, let node = item as? FileNode else { return nil }
+        let pasteboardItem = NSPasteboardItem()
+        pasteboardItem.setString(node.url.path, forType: Self.movedItemType)
+        return pasteboardItem
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo,
+                     proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
+        guard dropDestination(for: info, on: item) != nil else { return [] }
+        outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return .move
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo,
+                     item: Any?, childIndex: Int) -> Bool {
+        guard let (source, destination) = dropDestination(for: info, on: item) else { return false }
+        do {
+            try moveItem(from: source, to: destination)
+            return true
+        } catch {
+            present(error)
+            return false
+        }
+    }
+
+    private func dropDestination(for info: NSDraggingInfo, on item: Any?) -> (URL, URL)? {
+        guard let sourceView = info.draggingSource as? NSOutlineView, sourceView === outlineView,
+              let path = info.draggingPasteboard.string(forType: Self.movedItemType), let rootURL else { return nil }
+        let folder = (item as? FileNode) ?? root
+        guard let folder, folder.isDirectory else { return nil }
+        let source = URL(fileURLWithPath: path)
+        guard let destination = FileNode.moveDestination(for: source, into: folder.url, under: rootURL) else { return nil }
+        return (source, destination)
     }
 
     // MARK: Expansion memory
@@ -369,20 +412,30 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
             field.stringValue = node.name
             return
         }
-        let destination = node.url.deletingLastPathComponent().appendingPathComponent(name)
+        let destination = URL(fileURLWithPath: node.url.deletingLastPathComponent().path + "/" + name)
         do {
-            try FileManager.default.moveItem(at: node.url, to: destination)
+            try moveItem(from: node.url, to: destination)
         } catch {
             field.stringValue = node.name
             present(error)
-            return
         }
+    }
+
+    func moveItem(from source: URL, to destination: URL) throws {
+        try FileManager.default.moveItem(at: source, to: destination)
         expandedPaths = Set(expandedPaths.map { path in
-            URL(fileURLWithPath: path).moved(from: node.url, to: destination)?.path ?? path
+            URL(fileURLWithPath: path).moved(from: source, to: destination)?.path ?? path
         })
-        onItemMoved?(node.url, destination)
+        onItemMoved?(source, destination)
         reload()
-        select(destination)
+        if let node = select(destination), var parent = node.parent {
+            while parent !== root {
+                expandedPaths.insert(parent.url.path)
+                guard let ancestor = parent.parent else { break }
+                parent = ancestor
+            }
+        }
+        saveExpansion()
     }
 
     private func endRename(_ field: NSTextField) {

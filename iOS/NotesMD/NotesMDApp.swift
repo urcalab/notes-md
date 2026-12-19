@@ -1,23 +1,48 @@
+import BackgroundTasks
 import NotesMDCore
+import OSLog
 import SwiftUI
 
 @main
 struct NotesMDApp: App {
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
+    private static let refreshID = "cl.urcalab.notesmd.refresh"
+    private static let logger = Logger(subsystem: "cl.urcalab.notesmd", category: "BackgroundSync")
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
                 .tint(.accentColor)
+                .task(id: scenePhase) {
+                    if scenePhase == .active { await model.syncWhileActive() }
+                }
         }
         .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active: Task { await model.syncAll() }
-            case .background: model.syncBeforeSuspending()
-            default: break
+            if phase == .background {
+                scheduleBackgroundSync()
+                model.syncBeforeSuspending()
             }
+        }
+        .backgroundTask(.appRefresh(Self.refreshID)) {
+            await refreshInBackground()
+        }
+    }
+
+    private func refreshInBackground() async {
+        scheduleBackgroundSync()
+        await model.syncAll(backgroundRefresh: true)
+    }
+
+    private func scheduleBackgroundSync() {
+        guard model.screenshotNote == nil, model.hasToken, !model.repositories.isEmpty else { return }
+        let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            Self.logger.error("Could not schedule notes sync: \(error.localizedDescription, privacy: .public)")
         }
     }
 }

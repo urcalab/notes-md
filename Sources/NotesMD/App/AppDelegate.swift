@@ -36,6 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let windowController else { return .terminateNow }
+        windowController.editor.saveNow()
+        guard windowController.sync.hasSyncToFinish else { return .terminateNow }
+        Task {
+            await windowController.sync.finishSyncing()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         // Catch up with commits or checkouts made while Notes MD was in the background.
         windowController?.git.refresh()

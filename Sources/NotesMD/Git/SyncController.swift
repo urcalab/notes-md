@@ -2,8 +2,8 @@ import Foundation
 import NotesMDCore
 
 /// Decides when the open repository syncs with GitHub, when that's turned on for it: right after
-/// opening, a few seconds after changes stop, every minute while the app is in front, and on
-/// request. Only one sync runs at a time; asking during one queues another.
+/// opening, a few seconds after changes stop, every minute in front, every five minutes in the
+/// background, and on request. Only one sync runs at a time; asking during one queues another.
 @MainActor
 final class SyncController {
     enum Status: Equatable {
@@ -20,32 +20,52 @@ final class SyncController {
     var onStatusChange: (() -> Void)?
     /// Called before each sync, so the editor writes what it has.
     var willSync: (() -> Void)?
-    /// Called after a sync that changed files, or that kept conflict copies.
+    /// Called after a successful sync of the current repository.
     var didSync: ((GitSync.Outcome) -> Void)?
 
     private var hasUpstream = false
-    private var running = false
-    private var again = false
+    private var queuedRoots: [URL] = []
+    private var worker: Task<Void, Never>?
     private var pending: Task<Void, Never>?
     private var timer: Timer?
+    private var isActive = false
 
     static let changeDelay: Duration = .seconds(5)
     static let pullInterval: TimeInterval = 60
+    static let backgroundInterval: TimeInterval = 5 * 60
     private static let enabledKey = "syncedRepositories"
 
     // MARK: Repository
 
-    /// Follows the repository at `root` (nil when the folder isn't in one).
-    func setRepository(_ root: URL?) async {
+    /// Follows the repository at `root`.
+    func setRepository(_ root: URL) async {
         self.root = root
-        pending?.cancel()
         hasUpstream = false
-        if let root { hasUpstream = await GitSync.upstream(in: root) != nil }
+        let available = await GitSync.upstream(in: root) != nil
         guard self.root == root else { return }
+        hasUpstream = available
         updateStatus()
         if isEnabled { syncSoon(after: .zero) }
         updateTimer()
     }
+
+    /// The editor has already saved. Finish the old folder's sync even after another one opens.
+    func leaveRepository() {
+        if let root, isEnabled { enqueue(root) }
+        pending?.cancel()
+        pending = nil
+        root = nil
+        hasUpstream = false
+        updateStatus()
+        updateTimer()
+    }
+
+    func finishSyncing() async {
+        leaveRepository()
+        await worker?.value
+    }
+
+    var hasSyncToFinish: Bool { isEnabled || worker != nil }
 
     var isAvailable: Bool { root != nil && hasUpstream }
 
@@ -59,6 +79,11 @@ final class SyncController {
         var roots = Self.enabledRoots
         if enabled { roots.insert(root.path) } else { roots.remove(root.path) }
         UserDefaults.standard.set(roots.sorted(), forKey: Self.enabledKey)
+        if !enabled {
+            pending?.cancel()
+            pending = nil
+            queuedRoots.removeAll { $0 == root }
+        }
         updateStatus()
         updateTimer()
         if enabled { syncSoon(after: .zero) }
@@ -70,9 +95,9 @@ final class SyncController {
 
     // MARK: When to sync
 
-    /// Files changed: sync once they've been still for a moment.
+    /// While editing, sync shortly after changes stop. The background timer picks up other changes.
     func filesChanged() {
-        guard isEnabled, !running else { return }
+        guard isActive, isEnabled else { return }
         syncSoon(after: Self.changeDelay)
     }
 
@@ -83,13 +108,14 @@ final class SyncController {
 
     /// The app came to the front: catch up, and pull every minute while it stays there.
     func appDidBecomeActive() {
+        isActive = true
         updateTimer()
         if isEnabled { syncSoon(after: .zero) }
     }
 
     func appWillResignActive() {
-        timer?.invalidate()
-        timer = nil
+        isActive = false
+        updateTimer()
         // Leave nothing behind when switching away.
         if isEnabled { syncSoon(after: .zero) }
     }
@@ -98,46 +124,55 @@ final class SyncController {
         timer?.invalidate()
         timer = nil
         guard isEnabled else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.pullInterval, repeats: true) { [weak self] _ in
+        let interval = isActive ? Self.pullInterval : Self.backgroundInterval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncSoon(after: .zero) }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     private func syncSoon(after delay: Duration) {
         pending?.cancel()
+        guard let root, isEnabled else { return }
         pending = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled else { return }
-            await self?.run()
+            guard !Task.isCancelled, let self, self.root == root, self.isEnabled else { return }
+            self.pending = nil
+            self.enqueue(root)
         }
     }
 
     // MARK: Running
 
-    private func run() async {
-        guard let root, isEnabled else { return }
-        if running {
-            again = true
-            return
+    private func enqueue(_ root: URL) {
+        if !queuedRoots.contains(root) { queuedRoots.append(root) }
+        guard worker == nil else { return }
+        worker = Task {
+            while !queuedRoots.isEmpty {
+                await run(queuedRoots.removeFirst())
+            }
+            worker = nil
         }
-        running = true
-        status = .syncing
-        onStatusChange?()
-        willSync?()
+    }
+
+    private func run(_ root: URL) async {
+        guard Self.enabledRoots.contains(root.path) else { return }
+        if self.root == root {
+            status = .syncing
+            onStatusChange?()
+            willSync?()
+        }
         do {
             let outcome = try await GitSync.sync(root)
+            guard self.root == root, isEnabled else { return }
             status = .synced(Date())
-            if outcome.pulled || !outcome.conflictCopies.isEmpty { didSync?(outcome) }
+            didSync?(outcome)
         } catch {
+            guard self.root == root, isEnabled else { return }
             status = .failed(error.localizedDescription)
         }
-        running = false
-        guard self.root == root else { return }
         onStatusChange?()
-        if again {
-            again = false
-            syncSoon(after: .zero)
-        }
     }
 
     private func updateStatus() {

@@ -68,7 +68,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         git.onChange = { [weak self] in self?.gitDidChange() }
         sync.onStatusChange = { [weak self] in self?.updateSyncStatus() }
         sync.willSync = { [weak self] in self?.editor.saveNow() }
-        sync.didSync = { [weak self] outcome in self?.syncDidBringChanges(outcome) }
+        sync.didSync = { [weak self] outcome in self?.syncDidFinish(outcome) }
         updateTitle()
         updateToolbar()
     }
@@ -83,10 +83,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func openFolder(_ url: URL, file: URL? = nil) {
         let folder = url.canonical
         editor.saveNow()
+        sync.leaveRepository()
         folderURL = folder
         editor.gitBase = nil
         editor.folderURL = folder
-        Task { await sync.setRepository(nil) }
         editor.close()
         sidebar.hasFolder = true
         sidebar.files.gitStatus = nil
@@ -108,11 +108,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         Task { [weak self] in
             guard let self else { return }
             await self.git.open(folder)
-            guard self.folderURL == folder, self.git.isActive else { return }
+            guard self.folderURL == folder, let repository = self.git.repository else { return }
             if let gitDirectory = self.git.gitDirectoryOutsideFolder { self.watch([folder, gitDirectory]) }
             self.editor.gitBase = { [weak self] url in await self?.git.base(for: url) ?? .none }
             self.editor.gitDidChange()
-            await self.sync.setRepository(self.git.repository?.root)
+            await self.sync.setRepository(repository.root)
         }
     }
 
@@ -161,7 +161,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         git.refresh()
         // Our own commits touch the git directory; only changes to files should trigger a sync.
         let gitDirectory = git.repository?.gitDirectory.path
-        if changed.contains(where: { path in gitDirectory.map { !path.hasPrefix($0) } ?? true }) {
+        if changed.contains(where: { path in gitDirectory.map { path != $0 && !path.hasPrefix($0 + "/") } ?? true }) {
             sync.filesChanged()
         }
     }
@@ -204,8 +204,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    private func syncDidBringChanges(_ outcome: GitSync.Outcome) {
-        sidebar.files.reload()
+    private func syncDidFinish(_ outcome: GitSync.Outcome) {
+        if outcome.pulled || !outcome.conflictCopies.isEmpty {
+            sidebar.files.reload()
+            if let file = editor.fileURL { editor.filesChanged([file.path]) }
+        }
         git.refresh()
         guard let root = sync.root, !outcome.conflictCopies.isEmpty, let window else { return }
         let alert = NSAlert()

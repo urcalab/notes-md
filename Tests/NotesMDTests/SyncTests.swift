@@ -111,6 +111,25 @@ final class RepoSyncTests: XCTestCase {
         XCTAssertEqual(try github.file(".github/config.yml"), "x: 1\n", "files the app doesn't sync are kept")
     }
 
+    func testBackgroundSyncUploadsOnlyWhenThereAreLocalChanges() async throws {
+        let sync = makeSync()
+        _ = try await sync.sync()
+        let previousRequestCount = github.requests.count
+
+        let idle = try await sync.syncLocalChanges()
+        XCTAssertNil(idle)
+        XCTAssertEqual(github.requests.count, previousRequestCount)
+
+        try write(sync, "draft.md", "background edit\n")
+        let changed = try await sync.syncLocalChanges()
+        XCTAssertNotNil(changed?.commit)
+        XCTAssertEqual(try github.file("draft.md"), "background edit\n")
+
+        let sent = try await sync.syncLocalChanges()
+        XCTAssertNil(sent)
+        XCTAssertEqual(try github.log(), ["Add draft.md from iPhone", "Seed"])
+    }
+
     func testChangesFromElsewhereComeDown() async throws {
         let sync = makeSync()
         _ = try await sync.sync()
@@ -212,6 +231,23 @@ final class RepoSyncTests: XCTestCase {
         let padLunes = await local(pad, "diario/lunes.md")
         XCTAssertEqual(phoneIdeas, "uno\ndos\ntres\ncuatro\ncinco\nseis desde el iPad\n")
         XCTAssertEqual(padLunes, "lunes\nescrito en el iPhone\n")
+    }
+
+    func testAnEditDuringDownloadIsKeptForTheNextSync() async throws {
+        let phone = makeSync()
+        _ = try await phone.sync()
+        try github.commitElsewhere(["ideas.md": "uno\ndos\ntres\ncuatro\nCINCO\n"])
+        let note = phone.folder.appendingPathComponent("ideas.md")
+        let localEdit = "UNO\ndos\ntres\ncuatro\ncinco\n"
+        github.beforeNextBlobDownload = { try Data(localEdit.utf8).write(to: note, options: .atomic) }
+
+        let download = try await phone.sync()
+
+        XCTAssertFalse(download.changedLocally.contains("ideas.md"))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), localEdit)
+        let merged = try await phone.sync()
+        XCTAssertNotNil(merged.commit)
+        XCTAssertEqual(try github.file("ideas.md"), "UNO\ndos\ntres\ncuatro\nCINCO\n")
     }
 
     func testBadTokenIsReported() async throws {

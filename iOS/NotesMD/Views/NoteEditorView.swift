@@ -23,10 +23,14 @@ struct NoteEditorView: View {
         .background(Color(Theme.background))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            guard controller == nil else { return }
+            if let controller {
+                model.editorDidOpen(controller)
+                return
+            }
             let controller = NoteEditorController(note: note, folder: folder)
             controller.deviceName = model.deviceName
             controller.onSave = { [model, repository] in model.syncSoon(repository) }
+            model.editorDidOpen(controller)
             self.controller = controller
             // A new note starts with the keyboard up, like Notes.
             if note == nil { DispatchQueue.main.async { controller.beginEditing() } }
@@ -40,7 +44,12 @@ struct NoteEditorView: View {
             }
             #endif
         }
-        .onDisappear { controller?.close() }
+        .onDisappear {
+            if let controller {
+                controller.close()
+                model.editorDidClose(controller)
+            }
+        }
         .onChange(of: model.revision) { controller?.reloadIfChanged() }
     }
 

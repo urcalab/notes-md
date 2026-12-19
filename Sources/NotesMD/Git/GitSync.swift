@@ -139,7 +139,8 @@ enum GitSync {
 
     @discardableResult
     private static func run(_ arguments: [String], in root: URL) async throws -> Data {
-        try await Git.run(arguments, in: root)
+        // Automatic commits and rebases must also work when the configured signer needs approval.
+        try await Git.run(["-c", "commit.gpgSign=false"] + arguments, in: root)
     }
 
     private static func text(_ arguments: [String], in root: URL) async throws -> String {
@@ -148,6 +149,9 @@ enum GitSync {
 
     /// Fetch and push: never ask for a password or passphrase (there's no one to answer).
     private static func network(_ arguments: [String], in root: URL) async throws {
-        _ = try await Git.run(arguments, in: root, environment: ["GIT_SSH_COMMAND": "ssh -o BatchMode=yes"])
+        _ = try await Git.run(
+            ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=15"] + arguments, in: root,
+            environment: ["GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"]
+        )
     }
 }
