@@ -1,12 +1,30 @@
 import CryptoKit
 import Foundation
 
-/// Git's name for a file's contents: the SHA-1 of "blob <size>\0" followed by the bytes. It's
+/// Git's name for a file's contents: the hash of "blob <size>\0" followed by the bytes. It's
 /// what GitHub's trees list, so comparing it with a local file's tells whether the file changed
 /// without downloading anything.
 public enum GitBlob {
-    public static func sha(of data: Data) -> String {
-        var hash = Insecure.SHA1()
+    /// The hash a repository names its objects with, chosen when it was created. Comparing names
+    /// made with the wrong one would make every file look changed.
+    public enum Format: Sendable {
+        case sha1, sha256
+
+        /// The format of a repository, from the name of any of its objects.
+        public init(sha: String) {
+            self = sha.count == 64 ? .sha256 : .sha1
+        }
+    }
+
+    public static func sha(of data: Data, format: Format = .sha1) -> String {
+        switch format {
+        case .sha1: name(of: data, using: Insecure.SHA1())
+        case .sha256: name(of: data, using: SHA256())
+        }
+    }
+
+    private static func name(of data: Data, using function: some HashFunction) -> String {
+        var hash = function
         hash.update(data: Data("blob \(data.count)\0".utf8))
         hash.update(data: data)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()

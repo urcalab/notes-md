@@ -14,17 +14,21 @@ final class FakeGitHub: @unchecked Sendable {
     let owner = "urcalab"
     let name = "notes"
     let lock = NSLock()
+    let shaLength: Int
+    /// Blob downloads to answer before failing the rest, to simulate a sync cut short.
+    var blobDownloadsLeft: Int?
     /// Called once before the next branch update, to simulate a push that lands meanwhile.
     var beforeNextRefUpdate: (() -> Void)?
     var beforeNextBlobDownload: (() throws -> Void)?
     private(set) var requests: [String] = []
 
-    /// A bare repository with one commit holding `files`.
-    init(files: [String: String]) throws {
+    /// A bare repository with one commit holding `files`. `objectFormat` is Git's: "sha1" or "sha256".
+    init(files: [String: String], objectFormat: String = "sha1") throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("notesmd-fakegh-\(UUID().uuidString)").canonical
         bare = root.appendingPathComponent("remote.git")
+        shaLength = objectFormat == "sha256" ? 64 : 40
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Self.git(["init", "-q", "--bare", "-b", "main", bare.path])
+        try Self.git(["init", "-q", "--bare", "--object-format=\(objectFormat)", "-b", "main", bare.path])
         let seed = root.appendingPathComponent("seed")
         try Self.git(["clone", "-q", bare.path, seed.path])
         for (path, text) in files {
@@ -77,7 +81,7 @@ final class FakeGitHub: @unchecked Sendable {
         var lines = ""
         for (path, text) in files {
             let sha = try text.map { try Self.hashObject(Data($0.utf8), bare: bare) }
-            lines += Self.indexLine(path: path, mode: "100644", sha: sha)
+            lines += Self.indexLine(path: path, mode: "100644", sha: sha, shaLength: shaLength)
         }
         try Self.git(["--git-dir", bare.path, "update-index", "--index-info"], environment: environment, input: Data(lines.utf8))
         let tree = try Self.text(["--git-dir", bare.path, "write-tree"], environment: environment)
@@ -133,6 +137,10 @@ final class FakeGitHub: @unchecked Sendable {
                 return (200, ["sha": last, "tree": entries, "truncated": false])
             }
             if method == "GET", git.count == 2, git[0] == "blobs" {
+                if let left = blobDownloadsLeft {
+                    guard left > 0 else { return (500, ["message": "cut short"]) }
+                    blobDownloadsLeft = left - 1
+                }
                 if let hook = beforeNextBlobDownload {
                     beforeNextBlobDownload = nil
                     try hook()
@@ -153,7 +161,7 @@ final class FakeGitHub: @unchecked Sendable {
                 try Self.git(["--git-dir", bare.path, "read-tree", json["base_tree"] as! String], environment: environment)
                 var lines = ""
                 for entry in json["tree"] as! [[String: Any]] {
-                    lines += Self.indexLine(path: entry["path"] as! String, mode: entry["mode"] as! String, sha: entry["sha"] as? String)
+                    lines += Self.indexLine(path: entry["path"] as! String, mode: entry["mode"] as! String, sha: entry["sha"] as? String, shaLength: shaLength)
                 }
                 try Self.git(["--git-dir", bare.path, "update-index", "--index-info"], environment: environment, input: Data(lines.utf8))
                 return (201, ["sha": try Self.text(["--git-dir", bare.path, "write-tree"], environment: environment)])
@@ -193,8 +201,8 @@ final class FakeGitHub: @unchecked Sendable {
     ]
 
     /// A line for `update-index --index-info`: adds the blob, or removes the path when `sha` is nil.
-    static func indexLine(path: String, mode: String, sha: String?) -> String {
-        guard let sha else { return "0 0000000000000000000000000000000000000000\t\(path)\n" }
+    static func indexLine(path: String, mode: String, sha: String?, shaLength: Int) -> String {
+        guard let sha else { return "0 \(String(repeating: "0", count: shaLength))\t\(path)\n" }
         return "\(mode) \(sha)\t\(path)\n"
     }
 

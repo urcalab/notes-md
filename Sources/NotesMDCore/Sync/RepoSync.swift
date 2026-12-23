@@ -29,6 +29,8 @@ public actor RepoSync {
     private let client: GitHubClient
     private let stateFolder: URL
     private var state: State
+    /// The hash this repository names its blobs with; local files are compared using the same one.
+    private var format: GitBlob.Format
 
     public static let maxFileSize = 20 * 1024 * 1024
     /// Text files up to this size are kept as bases for merging.
@@ -49,6 +51,7 @@ public actor RepoSync {
         self.deviceName = deviceName
         let saved = try? Data(contentsOf: stateFolder.appendingPathComponent("state.json"))
         state = saved.flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
+        format = GitBlob.Format(sha: state.commit ?? "")
     }
 
     public var lastCommit: String? { state.commit }
@@ -82,6 +85,7 @@ public actor RepoSync {
     private func syncOnce() async throws -> SyncResult {
         let branch = repository.defaultBranch
         let head = try await client.head(of: repository, branch: branch)
+        format = GitBlob.Format(sha: head)
         let commit = try await client.commit(head, in: repository)
         let remote = try await client.files(inTree: commit.tree, of: repository)
             .filter { Self.isSynced($0.key) && $0.value.size <= Self.maxFileSize }
@@ -99,25 +103,29 @@ public actor RepoSync {
             case (false, true):
                 if let file = remote[path] { plan.downloads[path] = file } else { plan.localDeletes.insert(path) }
             case (true, true):
-                try await resolveBothChanged(path, base: b, local: l, remote: remote[path], into: &plan)
+                try await resolveBothChanged(path, base: b, local: l, remote: remote, into: &plan)
             }
         }
 
         // First GitHub: one commit with everything that changed here.
         var result = SyncResult()
         var newCommit = head
-        var files = remote.mapValues(\.sha)
+        // What both sides have in common: it grows as files are sent and written.
+        var common = base
+        for path in Set(remote.keys).union(local.keys).union(base.keys) where local[path] == remote[path]?.sha {
+            common[path] = local[path]
+        }
         var modes = remote.mapValues(\.mode)
         var changes: [String: String?] = [:]
         for (path, data) in plan.uploads {
             let sha = try await client.createBlob(data, in: repository)
             changes[path] = sha
-            files[path] = sha
+            common[path] = sha
             modes[path] = modes[path] ?? "100644"
         }
         for path in plan.remoteDeletes where remote[path] != nil {
             changes[path] = .some(nil)
-            files[path] = nil
+            common[path] = nil
             modes[path] = nil
         }
         if !changes.isEmpty {
@@ -129,38 +137,46 @@ public actor RepoSync {
             result.uploaded = Set(changes.keys)
         }
 
-        // Then the folder. A file edited while syncing is left alone, and its base stays what it
-        // was, so the next sync sees the change on both sides and merges it.
-        var extraBases: [String: Data] = [:]
+        // GitHub now has our side of every merge and conflict, so from here those files only
+        // have to come down, and new conflict copies too. Saving that before touching the folder,
+        // and each file as it's written, lets a sync that iOS cuts short pick up where it left:
+        // otherwise the next one would take what was already done for local edits.
+        var ownBases: [String: Data] = [:]
+        for (path, ours) in plan.ours {
+            let sha = GitBlob.sha(of: ours, format: format)
+            common[path] = sha
+            ownBases[sha] = ours
+        }
+        for copy in plan.conflicts.values { common[copy] = base[copy] }
+        state = State(commit: newCommit, files: common, modes: modes)
+        try saveBases(for: common, extra: ownBases)
+        try saveState()
+
+        // Then the folder. A file edited while syncing is left alone, and what's saved about it
+        // stays as it was, so the next sync sees the change on both sides and merges it.
         for (path, file) in plan.downloads {
             let data = try await client.blob(file.sha, in: repository)
-            guard localSha(path) == local[path] else { files[path] = base[path]; continue }
+            guard localSha(path) == local[path] else { continue }
             try write(data, to: path, date: commit.date)
+            try record(data, at: path)
             result.changedLocally.insert(path)
         }
         for (path, data) in plan.localWrites {
-            guard localSha(path) == local[path] else {
-                // Merged on GitHub, but the local file moved on: merge from what we sent next time.
-                if let ours = plan.mergedFrom[path] {
-                    files[path] = GitBlob.sha(of: ours)
-                    extraBases[path] = ours
-                }
-                continue
-            }
+            guard localSha(path) == local[path] else { continue }
             try write(data, to: path, date: nil)
+            try record(data, at: path)
             result.changedLocally.insert(path)
         }
         for path in plan.localDeletes {
-            guard localSha(path) == local[path] else { files[path] = base[path] ?? nil; continue }
+            guard localSha(path) == local[path] else { continue }
             try? FileManager.default.removeItem(at: url(path))
             removeEmptyFolders(above: path)
+            try record(nil, at: path)
             result.changedLocally.insert(path)
         }
         result.conflicts = plan.conflicts
 
-        state = State(commit: newCommit, files: files, modes: modes)
-        try saveState()
-        try saveBases(for: files, extra: extraBases)
+        try saveBases(for: state.files, extra: ownBases)
         return result
     }
 
@@ -171,13 +187,14 @@ public actor RepoSync {
         var localDeletes = Set<String>()
         /// Local files to replace with merged text, or to create as conflict copies.
         var localWrites: [String: Data] = [:]
-        /// For merged files, the local text the merge started from.
-        var mergedFrom: [String: Data] = [:]
+        /// For files changed on both sides, the local version: merged, or kept in a copy.
+        var ours: [String: Data] = [:]
         var conflicts: [String: String] = [:]
     }
 
-    private func resolveBothChanged(_ path: String, base: String?, local: String?, remote: GitHubClient.RemoteFile?, into plan: inout Plan) async throws {
-        guard local != nil else {
+    private func resolveBothChanged(_ path: String, base: String?, local: String?, remote files: [String: GitHubClient.RemoteFile], into plan: inout Plan) async throws {
+        let remote = files[path]
+        guard let local else {
             // Deleted here, changed there: keep their changes.
             if let remote { plan.downloads[path] = remote }
             return
@@ -191,30 +208,31 @@ public actor RepoSync {
         let ours = try read(path)
         if Self.isText(path), ours.count <= Self.maxMergeSize, remote.size <= Self.maxMergeSize,
            let oursText = String(data: ours, encoding: .utf8),
-           let baseString = base == nil ? "" : base.flatMap(baseText(_:)) {
+           let baseString = try await baseText(base) {
             let theirsData = try await client.blob(remote.sha, in: repository)
             if let theirs = String(data: theirsData, encoding: .utf8),
                let merged = Merge3.merge(base: baseString, ours: oursText, theirs: theirs) {
                 let data = Data(merged.utf8)
-                if GitBlob.sha(of: data) != remote.sha { plan.uploads[path] = data }
+                if GitBlob.sha(of: data, format: format) != remote.sha { plan.uploads[path] = data }
                 plan.localWrites[path] = data
-                plan.mergedFrom[path] = ours
+                plan.ours[path] = ours
                 return
             }
         }
-        conflict(path, ours: ours, remote: remote, into: &plan)
-    }
-
-    private func conflict(_ path: String, ours: Data, remote: GitHubClient.RemoteFile, into plan: inout Plan) {
-        let copy = conflictCopyPath(for: path)
-        plan.uploads[copy] = ours
-        plan.localWrites[copy] = ours
+        // The same lines changed: GitHub's version stays, ours goes to a copy next to it.
+        let copy = conflictCopyPath(for: path, holding: local, remote: files)
+        if files[copy] == nil {
+            plan.uploads[copy] = ours
+            plan.localWrites[copy] = ours
+        }
+        plan.ours[path] = ours
         plan.downloads[path] = remote
         plan.conflicts[path] = copy
     }
 
-    /// "notes/ideas.md" → "notes/ideas (iPhone conflict).md", numbered if that's taken.
-    func conflictCopyPath(for path: String) -> String {
+    /// "notes/ideas.md" → "notes/ideas (iPhone conflict).md", numbered if that's taken here or on
+    /// GitHub. A copy on GitHub that already holds the same version (`sha`) is used as it is.
+    private func conflictCopyPath(for path: String, holding sha: String, remote: [String: GitHubClient.RemoteFile]) -> String {
         let directory = (path as NSString).deletingLastPathComponent
         let name = (path as NSString).lastPathComponent
         let base = (name as NSString).deletingPathExtension
@@ -224,7 +242,8 @@ public actor RepoSync {
             let suffix = number == 1 ? " (\(deviceName) conflict)" : " (\(deviceName) conflict \(number))"
             let candidate = base + suffix + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
             let full = directory.isEmpty ? candidate : directory + "/" + candidate
-            if !FileManager.default.fileExists(atPath: url(full).path), state.files[full] == nil { return full }
+            if remote[full]?.sha == sha, state.files[full] == nil { return full }
+            if remote[full] == nil, !FileManager.default.fileExists(atPath: url(full).path), state.files[full] == nil { return full }
             number += 1
         }
     }
@@ -256,14 +275,14 @@ public actor RepoSync {
             guard values.isRegularFile == true, (values.fileSize ?? 0) <= Self.maxFileSize else { continue }
             let path = String(file.canonical.path.dropFirst(prefix.count))
             guard Self.isSynced(path) else { continue }
-            files[path] = GitBlob.sha(of: try Data(contentsOf: file))
+            files[path] = GitBlob.sha(of: try Data(contentsOf: file), format: format)
         }
         if let scanError { throw scanError }
         return files
     }
 
     private func localSha(_ path: String) -> String? {
-        (try? Data(contentsOf: url(path))).map(GitBlob.sha(of:))
+        (try? Data(contentsOf: url(path))).map { GitBlob.sha(of: $0, format: format) }
     }
 
     private func read(_ path: String) throws -> Data {
@@ -295,12 +314,22 @@ public actor RepoSync {
         try JSONEncoder().encode(state).write(to: stateFolder.appendingPathComponent("state.json"), options: .atomic)
     }
 
+    /// Saves that both sides now have `data` at `path` (nil: neither has the file).
+    private func record(_ data: Data?, at path: String) throws {
+        let sha = data.map { GitBlob.sha(of: $0, format: format) }
+        if let data, let sha, Self.isText(path), data.count <= Self.maxMergeSize {
+            try data.write(to: basesFolder.appendingPathComponent(sha), options: .atomic)
+        }
+        state.files[path] = sha
+        try saveState()
+    }
+
     /// Keeps the synced text of each text file (named by its blob SHA), to merge with later.
+    /// `extra` holds the texts, by SHA, that may not be in the folder anymore.
     private func saveBases(for files: [String: String], extra: [String: Data]) throws {
         let wanted = Set(files.filter { Self.isText($0.key) }.values)
         var existing = Set((try? FileManager.default.contentsOfDirectory(atPath: basesFolder.path)) ?? [])
-        for data in extra.values {
-            let sha = GitBlob.sha(of: data)
+        for (sha, data) in extra where wanted.contains(sha) && !existing.contains(sha) {
             try data.write(to: basesFolder.appendingPathComponent(sha), options: .atomic)
             existing.insert(sha)
         }
@@ -308,13 +337,22 @@ public actor RepoSync {
             try? FileManager.default.removeItem(at: basesFolder.appendingPathComponent(sha))
         }
         for (path, sha) in files where Self.isText(path) && !existing.contains(sha) {
-            guard let data = try? Data(contentsOf: url(path)), data.count <= Self.maxMergeSize, GitBlob.sha(of: data) == sha else { continue }
+            guard let data = try? Data(contentsOf: url(path)), data.count <= Self.maxMergeSize,
+                  GitBlob.sha(of: data, format: format) == sha else { continue }
             try data.write(to: basesFolder.appendingPathComponent(sha), options: .atomic)
         }
     }
 
-    private func baseText(_ sha: String) -> String? {
-        (try? Data(contentsOf: basesFolder.appendingPathComponent(sha))).flatMap { String(data: $0, encoding: .utf8) }
+    /// The text both sides started from: empty if the file is new on both, and from GitHub if
+    /// the copy kept here is missing. Nil if there's none to merge with.
+    private func baseText(_ sha: String?) async throws -> String? {
+        guard let sha else { return "" }
+        if let data = try? Data(contentsOf: basesFolder.appendingPathComponent(sha)) { return String(data: data, encoding: .utf8) }
+        do {
+            return String(data: try await client.blob(sha, in: repository), encoding: .utf8)
+        } catch GitHubError.notFound {
+            return nil
+        }
     }
 
     // MARK: Rules
