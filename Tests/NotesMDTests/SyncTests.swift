@@ -38,9 +38,22 @@ final class Merge3Tests: XCTestCase {
         XCTAssertEqual(GitBlob.sha(of: Data("hola\n".utf8)), "5c1b14949828006ed75a3e8858957f86a2f7e2eb")
         XCTAssertEqual(GitBlob.sha(of: Data()), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
     }
+
+    func testGitBlobSHAMatchesGitInSHA256Repositories() throws {
+        // `printf 'hola\n' | git hash-object --stdin` inside `git init --object-format=sha256`
+        XCTAssertEqual(GitBlob.sha(of: Data("hola\n".utf8), format: .sha256), "7c4ec9179e2685a37ce07d3a97887c984018b6e3d8662451fc662db52b4df1b1")
+        XCTAssertEqual(GitBlob.Format(sha: String(repeating: "a", count: 64)), .sha256)
+        XCTAssertEqual(GitBlob.Format(sha: String(repeating: "a", count: 40)), .sha1)
+    }
 }
 
-final class RepoSyncTests: XCTestCase {
+/// The same tests against a repository that names its objects with SHA-256.
+final class RepoSyncSHA256Tests: RepoSyncTests {
+    override var objectFormat: String { "sha256" }
+}
+
+class RepoSyncTests: XCTestCase {
+    var objectFormat: String { "sha1" }
     private var github: FakeGitHub!
     private var root: URL!
 
@@ -50,7 +63,7 @@ final class RepoSyncTests: XCTestCase {
             "ideas.md": "uno\ndos\ntres\ncuatro\ncinco\n",
             "diario/lunes.md": "lunes\n",
             ".github/config.yml": "x: 1\n",
-        ])
+        ], objectFormat: objectFormat)
         root = FileManager.default.temporaryDirectory.appendingPathComponent("notesmd-sync-\(UUID().uuidString)").canonical
     }
 
@@ -176,6 +189,83 @@ final class RepoSyncTests: XCTestCase {
         let theirs = await local(sync, "ideas.md")
         XCTAssertEqual(mine, "uno desde el iPhone\ndos\ntres\ncuatro\ncinco\n")
         XCTAssertEqual(theirs, "uno desde la Mac\ndos\ntres\ncuatro\ncinco\n")
+    }
+
+    func testNothingIsSentWhenOnlyGitHubChanged() async throws {
+        let sync = makeSync()
+        _ = try await sync.sync()
+        try github.commitElsewhere(["ideas.md": "todo\nnuevo\n", "README.md": nil])
+
+        let result = try await sync.sync()
+        XCTAssertNil(result.commit, "untouched notes aren't uploaded")
+        XCTAssertEqual(result.conflicts, [:])
+        XCTAssertNil(try github.file("README.md"), "a note deleted elsewhere doesn't come back")
+        XCTAssertEqual(try github.log(), ["Elsewhere", "Seed"])
+        let ideas = await local(sync, "ideas.md")
+        XCTAssertEqual(ideas, "todo\nnuevo\n")
+        let idle = try await sync.syncLocalChanges()
+        XCTAssertNil(idle, "the folder matches the last sync")
+    }
+
+    func testAConflictCopyNeverReplacesOneOnGitHub() async throws {
+        let sync = makeSync()
+        _ = try await sync.sync()
+        try write(sync, "ideas.md", "uno desde el iPhone\ndos\ntres\ncuatro\ncinco\n")
+        try github.commitElsewhere([
+            "ideas.md": "uno desde la Mac\ndos\ntres\ncuatro\ncinco\n",
+            "ideas (iPhone conflict).md": "otra copia, con algo que no está en otro lado\n",
+        ])
+
+        let result = try await sync.sync()
+        XCTAssertEqual(result.conflicts, ["ideas.md": "ideas (iPhone conflict 2).md"])
+        XCTAssertEqual(try github.file("ideas (iPhone conflict).md"), "otra copia, con algo que no está en otro lado\n")
+        XCTAssertEqual(try github.file("ideas (iPhone conflict 2).md"), "uno desde el iPhone\ndos\ntres\ncuatro\ncinco\n")
+    }
+
+    func testASyncCutShortWhileDownloadingPicksUpWhereItLeft() async throws {
+        let sync = makeSync()
+        _ = try await sync.sync()
+        let mine = "uno desde el iPhone\ndos\ntres\ncuatro\ncinco\n"
+        try write(sync, "ideas.md", mine)
+        try github.commitElsewhere([
+            "ideas.md": "uno desde la Mac\ndos\ntres\ncuatro\ncinco\n",
+            "README.md": "# Notas dos\n", "diario/lunes.md": "lunes dos\n",
+        ])
+        // The merge reads one blob; then one download works and iOS cuts the rest.
+        github.blobDownloadsLeft = 2
+        do {
+            _ = try await sync.sync()
+            XCTFail("should be cut short")
+        } catch {}
+        github.blobDownloadsLeft = nil
+        XCTAssertEqual(try github.file("ideas (iPhone conflict).md"), mine)
+
+        // Meanwhile the notes move on, on the same lines. A new process starts from what's on disk.
+        try github.commitElsewhere([
+            "ideas.md": "uno otra vez\ndos\ntres\ncuatro\ncinco\n",
+            "README.md": "# Notas tres\n", "diario/lunes.md": "lunes tres\n",
+        ])
+        let next = try await makeSync().sync()
+        XCTAssertNil(next.commit, "nothing changed here since")
+        XCTAssertEqual(next.conflicts, [:])
+        XCTAssertEqual(try github.paths().filter { $0.contains("conflict") }, ["ideas (iPhone conflict).md"])
+        for (path, text) in ["ideas.md": "uno otra vez\ndos\ntres\ncuatro\ncinco\n", "README.md": "# Notas tres\n",
+                             "diario/lunes.md": "lunes tres\n", "ideas (iPhone conflict).md": mine] {
+            let onPhone = await local(sync, path)
+            XCTAssertEqual(onPhone, text, path)
+        }
+    }
+
+    func testMergesWithTheBaseFromGitHubWhenItsCopyIsMissing() async throws {
+        let sync = makeSync()
+        _ = try await sync.sync()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("iPhone-state/bases"))
+        try write(sync, "ideas.md", "UNO\ndos\ntres\ncuatro\ncinco\n")
+        try github.commitElsewhere(["ideas.md": "uno\ndos\ntres\ncuatro\nCINCO\n"])
+
+        let result = try await makeSync().sync()
+        XCTAssertEqual(result.conflicts, [:])
+        XCTAssertEqual(try github.file("ideas.md"), "UNO\ndos\ntres\ncuatro\nCINCO\n")
     }
 
     func testDeletedHereButChangedThereIsKept() async throws {
