@@ -1,0 +1,4 @@
+module HarperCore {
+    header "harper_bridge.h"
+    export *
+}

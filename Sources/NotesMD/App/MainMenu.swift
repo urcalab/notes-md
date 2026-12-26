@@ -60,6 +60,9 @@ enum MainMenu {
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
             findItem,
+            .separator(),
+            item("Check English Spelling & Grammar", #selector(MarkdownTextView.toggleWritingChecker(_:))),
+            item("Next Spelling or Grammar Issue", #selector(MarkdownTextView.checkNextWritingIssue(_:)), ";"),
         ])
 
         bar.addSubmenu("Format", [

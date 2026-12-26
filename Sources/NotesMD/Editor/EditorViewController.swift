@@ -36,6 +36,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     private var wordCountTask: Task<Void, Never>?
     private var totalWords: Int?
     private var markersTask: Task<Void, Never>?
+    private var writingCheckTask: Task<Void, Never>?
     private var placeholderOffersFolder = true
 
     static let saveDelay: TimeInterval = 0.6
@@ -69,7 +70,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
         textView.smartInsertDeleteEnabled = false
-        textView.isContinuousSpellCheckingEnabled = true
+        textView.isContinuousSpellCheckingEnabled = false
         textView.typingAttributes = Theme.bodyAttributes
         textView.delegate = self
         textView.onOpenLink = { [weak self] link in self?.openLink(link) }
@@ -78,6 +79,11 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
             self?.updateActiveLines()
         }
         textView.onImageDrop = { [weak self] source in self?.storeImage(source) }
+        textView.onNextWritingIssue = { [weak self] in self?.jumpToNextWritingIssue() }
+        styler.onCharactersEdited = { [weak markdownLayout] range, delta in
+            markdownLayout?.adjustWritingIssues(forEditedRange: range, changeInLength: delta)
+        }
+        statusBar.onIssuesClick = { [weak self] in self?.jumpToNextWritingIssue() }
         markdownLayout.imageProvider = { [weak self] link in
             guard let self else { return nil }
             return self.images.image(for: link, relativeTo: self.fileURL?.deletingLastPathComponent())
@@ -115,6 +121,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         view = root
         applyThemeColors()
         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange(_:)), name: ThemeSettings.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(writingSettingsDidChange(_:)), name: WritingSettings.didChange, object: nil)
         showPlaceholder("Open a folder to get started.", offerFolder: true)
     }
 
@@ -241,6 +248,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         updateVisibility()
         updateChanges()
         updateStatus(textChanged: true)
+        scheduleWritingCheck()
         onFileChange?(url)
         return true
     }
@@ -250,6 +258,9 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         saveNow()
         fileURL = nil
         styler.reset()
+        writingCheckTask?.cancel()
+        markdownLayout.setWritingIssues([])
+        statusBar.showIssues(count: 0)
         textView.textStorage?.setAttributedString(NSAttributedString())
         textView.changeMarkers = LineDiff.Markers()
         documentUndo.removeAllActions()
@@ -283,6 +294,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
         updateActiveLines()
         updateStatus(textChanged: true)
+        scheduleWritingCheck()
     }
 
     static func read(_ url: URL) throws -> String {
@@ -301,6 +313,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         isDirty = true
         updateChanges(after: .milliseconds(250))
         updateStatus(textChanged: true)
+        scheduleWritingCheck(after: .milliseconds(350))
         saveTimer?.invalidate()
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveNow() }
@@ -428,6 +441,49 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
             guard !Task.isCancelled else { return }
             self.textView.changeMarkers = markers
         }
+    }
+
+    @objc private func writingSettingsDidChange(_ notification: Notification) {
+        scheduleWritingCheck()
+    }
+
+    private func scheduleWritingCheck(after delay: Duration = .zero) {
+        writingCheckTask?.cancel()
+        guard fileURL != nil,
+              WritingSettings.isEnabled,
+              styler.fileKind != .code,
+              textView.textStorage != nil
+        else {
+            markdownLayout.setWritingIssues([])
+            statusBar.showIssues(count: 0)
+            return
+        }
+        let kind = styler.fileKind
+        let ignored = WritingSettings.ignoredWords
+        let url = fileURL
+        writingCheckTask = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, self.fileURL == url, let storage = self.textView.textStorage else { return }
+            let text = storage.string
+            let excluded = WritingChecker.excludedRanges(in: storage)
+            let issues = await Task.detached(priority: .utility) {
+                WritingChecker.check(text, fileKind: kind, ignoredWords: ignored, excludedRanges: excluded)
+            }.value
+            guard !Task.isCancelled, self.fileURL == url, self.textView.string == text else { return }
+            self.markdownLayout.setWritingIssues(issues)
+            self.statusBar.showIssues(count: issues.count)
+        }
+    }
+
+    private func jumpToNextWritingIssue() {
+        let issues = markdownLayout.writingIssues
+        guard !issues.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let cursor = NSMaxRange(textView.selectedRange())
+        let index = issues.firstIndex(where: { $0.range.location >= cursor }) ?? 0
+        textView.showWritingIssuePopover(for: issues[index], index: index, total: issues.count)
     }
 
     // MARK: Active lines and links

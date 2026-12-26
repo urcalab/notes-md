@@ -13,6 +13,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
     let textView: NoteTextView
     private(set) var fileURL: URL?
     private(set) var isEditing = false
+    private(set) var writingIssues: [WritingIssue] = []
     /// The folder a new note goes in.
     private var folder: URL
     /// Notes created here are renamed after their title until the editor closes.
@@ -20,6 +21,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
     @ObservationIgnored private var savedText = ""
     @ObservationIgnored private var isDirty = false
     @ObservationIgnored private var saveTimer: Timer?
+    @ObservationIgnored private var writingCheckTask: Task<Void, Never>?
     @ObservationIgnored private let images = ImageStore()
     @ObservationIgnored var onSave: (() -> Void)?
     @ObservationIgnored var deviceName = "iPhone"
@@ -40,6 +42,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         textView.addGestureRecognizer(tap)
         textView.inputAccessoryView = makeAccessoryBar()
         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: AppModel.themeDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(writingSettingsDidChange), name: WritingSettings.didChange, object: nil)
         if let note { open(note) } else { namesFollowTitle = true }
     }
 
@@ -53,6 +56,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         textView.load(text)
         savedText = text
         isDirty = false
+        scheduleWritingCheck()
     }
 
     /// Reads the note again if a sync changed it and there's nothing unsaved.
@@ -67,6 +71,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         savedText = text
         let length = (text as NSString).length
         textView.selectedRange = NSRange(location: min(selection.location, length), length: 0)
+        scheduleWritingCheck()
     }
 
     func save() {
@@ -110,6 +115,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
 
     /// Saves and stops following the title; called when the editor goes away.
     func close() {
+        writingCheckTask?.cancel()
         save()
         namesFollowTitle = false
         // A new note left empty isn't kept.
@@ -132,6 +138,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
     func textViewDidChange(_ textView: UITextView) {
         self.textView.didEdit()
         isDirty = true
+        scheduleWritingCheck(after: .milliseconds(400))
         saveTimer?.invalidate()
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.save() }
@@ -172,11 +179,89 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         textView.applyTheme()
     }
 
-    // MARK: Taps on checkboxes and links
+    @objc private func writingSettingsDidChange() {
+        textView.spellCheckingType = WritingSettings.isEnabled ? .no : .default
+        scheduleWritingCheck()
+    }
+
+    private func scheduleWritingCheck(after delay: Duration = .zero) {
+        writingCheckTask?.cancel()
+        let kind = fileURL.map(FileKind.init) ?? .markdown
+        guard WritingSettings.isEnabled, kind != .code else {
+            textView.markdownLayout.setWritingIssues([])
+            writingIssues = []
+            return
+        }
+        let ignored = WritingSettings.ignoredWords
+        writingCheckTask = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self else { return }
+            let text = self.textView.textStorage.string
+            let excluded = WritingChecker.excludedRanges(in: self.textView.textStorage)
+            let issues = await Task.detached(priority: .utility) {
+                WritingChecker.check(text, fileKind: kind, ignoredWords: ignored, excludedRanges: excluded)
+            }.value
+            guard !Task.isCancelled, self.textView.textStorage.string == text else { return }
+            self.textView.markdownLayout.setWritingIssues(issues)
+            self.writingIssues = issues
+        }
+    }
+
+    func reviewNextWritingIssue() {
+        let issues = textView.markdownLayout.writingIssues
+        guard !issues.isEmpty else { return }
+        let cursor = NSMaxRange(textView.selectedRange)
+        let index = issues.firstIndex(where: { $0.range.location >= cursor }) ?? 0
+        presentWritingIssue(issues[index], index: index, total: issues.count)
+    }
+
+    private func presentWritingIssue(_ issue: WritingIssue, index: Int, total: Int) {
+        let length = textView.textStorage.length
+        guard issue.range.location <= length else { return }
+        let clamped = NSRange(location: issue.range.location, length: min(issue.range.length, length - issue.range.location))
+        textView.selectedRange = clamped
+        textView.scrollRangeToVisible(clamped)
+
+        let titlePrefix = issue.kind == .spelling ? "Spelling" : "Grammar"
+        let title = total > 1 ? "\(titlePrefix) (\(index + 1) of \(total))" : titlePrefix
+        let sheet = UIAlertController(title: title, message: issue.message, preferredStyle: .actionSheet)
+
+        for suggestion in issue.suggestions.prefix(5) {
+            sheet.addAction(UIAlertAction(title: suggestion.label, style: .default) { [weak self] _ in
+                self?.textView.applyWritingSuggestion(suggestion, for: issue)
+            })
+        }
+
+        if issue.kind == .spelling {
+            sheet.addAction(UIAlertAction(title: "Ignore “\(issue.original)”", style: .default) { _ in
+                WritingSettings.ignoreWord(issue.original)
+            })
+        }
+
+        if total > 1 {
+            sheet.addAction(UIAlertAction(title: "Next Issue", style: .default) { [weak self] _ in
+                self?.reviewNextWritingIssue()
+            })
+        }
+
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = textView
+            popover.sourceRect = textView.rect(for: clamped)
+        }
+        textView.window?.rootViewController?.topmost.present(sheet, animated: true)
+    }
+
+    // MARK: Taps on checkboxes, links, and writing issues
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let point = gestureRecognizer.location(in: textView)
-        return textView.taskRange(at: point) != nil || (!textView.isFirstResponder && textView.link(at: point) != nil)
+        if textView.taskRange(at: point) != nil { return true }
+        if !textView.isFirstResponder {
+            return textView.link(at: point) != nil || textView.writingIssue(at: point) != nil
+        }
+        return false
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -189,6 +274,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         if let (range, checked) = textView.taskRange(at: point) {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             textView.replace(NSRange(location: range.location + 1, length: 1), with: checked ? " " : "x")
+        } else if let issue = textView.writingIssue(at: point) {
+            let all = textView.markdownLayout.writingIssues
+            let index = all.firstIndex(of: issue) ?? 0
+            presentWritingIssue(issue, index: index, total: all.count)
         } else if let link = textView.link(at: point), let url = URL(string: link), url.scheme != nil {
             UIApplication.shared.open(url)
         }

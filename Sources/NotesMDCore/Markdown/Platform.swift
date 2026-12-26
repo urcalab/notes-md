@@ -65,6 +65,30 @@ enum Draw {
         path.stroke()
     }
 
+    static func wavyUnderline(from startX: CGFloat, to endX: CGFloat, y: CGFloat, _ color: PlatformColor) {
+        guard endX - startX >= 2 else { return }
+        let step: CGFloat = 3.2
+        let amplitude: CGFloat = 1.2
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: startX, y: y))
+        var x = startX
+        var up = true
+        while x < endX {
+            let next = min(x + step, endX)
+            let mid = (x + next) / 2
+            let controlY = up ? y - amplitude : y + amplitude
+            path.curve(to: NSPoint(x: next, y: y),
+                       controlPoint1: NSPoint(x: mid, y: controlY),
+                       controlPoint2: NSPoint(x: mid, y: controlY))
+            x = next
+            up.toggle()
+        }
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
     /// Draws `image` into `rect`, clipped to rounded corners.
     static func image(_ image: PlatformImage, in rect: CGRect, radius: CGFloat) {
         NSGraphicsContext.saveGraphicsState()
@@ -142,6 +166,28 @@ enum Draw {
         path.lineWidth = width
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
+    static func wavyUnderline(from startX: CGFloat, to endX: CGFloat, y: CGFloat, _ color: PlatformColor) {
+        guard endX - startX >= 2 else { return }
+        let step: CGFloat = 3.2
+        let amplitude: CGFloat = 1.2
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: startX, y: y))
+        var x = startX
+        var up = true
+        while x < endX {
+            let next = min(x + step, endX)
+            let mid = (x + next) / 2
+            let controlY = up ? y - amplitude : y + amplitude
+            path.addQuadCurve(to: CGPoint(x: next, y: y), controlPoint: CGPoint(x: mid, y: controlY))
+            x = next
+            up.toggle()
+        }
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
         color.setStroke()
         path.stroke()
     }

@@ -51,6 +51,14 @@ struct SettingsView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+
+                Section {
+                    Toggle("Check English Spelling & Grammar", isOn: $model.writingCheckEnabled)
+                } header: {
+                    Text("Writing")
+                } footer: {
+                    Text("Checks English prose offline on this device. Notes in other languages and code blocks are skipped.")
+                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

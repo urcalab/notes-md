@@ -5,7 +5,7 @@ import NotesMDCore
 final class SettingsWindowController: NSWindowController {
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 250),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 290),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -30,6 +30,7 @@ final class SettingsViewController: NSViewController {
         target: nil,
         action: nil
     )
+    private let writingCheck = NSButton(checkboxWithTitle: "Check English spelling and grammar", target: nil, action: nil)
 
     override func loadView() {
         swatches = Palette.all.map { palette in
@@ -44,16 +45,20 @@ final class SettingsViewController: NSViewController {
 
         appearancePicker.target = self
         appearancePicker.action = #selector(appearanceChosen(_:))
+        writingCheck.target = self
+        writingCheck.action = #selector(writingToggled(_:))
 
         let grid = NSGridView(views: [
             [label("Theme:"), themes],
             [label("Appearance:"), appearancePicker],
+            [label("Writing:"), writingCheck],
         ])
         grid.rowSpacing = 22
         grid.columnSpacing = 14
         grid.column(at: 0).xPlacement = .trailing
         grid.row(at: 0).yPlacement = .top
         grid.row(at: 1).yPlacement = .center
+        grid.row(at: 2).yPlacement = .center
         grid.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
@@ -65,6 +70,7 @@ final class SettingsViewController: NSViewController {
             grid.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -28),
         ])
         view = root
+        NotificationCenter.default.addObserver(self, selector: #selector(writingSettingsChanged(_:)), name: WritingSettings.didChange, object: nil)
         update()
     }
 
@@ -78,6 +84,7 @@ final class SettingsViewController: NSViewController {
         let current = ThemeSettings.palette.id
         for swatch in swatches { swatch.isChosen = swatch.palette.id == current }
         appearancePicker.selectedSegment = ThemeSettings.Appearance.allCases.firstIndex(of: ThemeSettings.appearance) ?? 0
+        writingCheck.state = WritingSettings.isEnabled ? .on : .off
     }
 
     @objc private func themeChosen(_ sender: ThemeSwatch) {
@@ -87,6 +94,14 @@ final class SettingsViewController: NSViewController {
 
     @objc private func appearanceChosen(_ sender: NSSegmentedControl) {
         ThemeSettings.appearance = ThemeSettings.Appearance.allCases[sender.selectedSegment]
+        update()
+    }
+
+    @objc private func writingToggled(_ sender: NSButton) {
+        WritingSettings.isEnabled = sender.state == .on
+    }
+
+    @objc private func writingSettingsChanged(_ notification: Notification) {
         update()
     }
 }

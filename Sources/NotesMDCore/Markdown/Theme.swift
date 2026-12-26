@@ -56,6 +56,32 @@ public enum Theme {
     public static var quoteBar: PlatformColor { palette.quoteBar }
     public static var rule: PlatformColor { palette.rule }
     public static var checkboxBorder: PlatformColor { palette.checkboxBorder }
+    public static var spellingUnderline: PlatformColor {
+        #if canImport(AppKit)
+        PlatformColor.dynamic(
+            light: PlatformColor(srgbRed: 0.86, green: 0.22, blue: 0.20, alpha: 0.88),
+            dark: PlatformColor(srgbRed: 0.98, green: 0.42, blue: 0.40, alpha: 0.90)
+        )
+        #else
+        PlatformColor.dynamic(
+            light: PlatformColor(red: 0.86, green: 0.22, blue: 0.20, alpha: 0.88),
+            dark: PlatformColor(red: 0.98, green: 0.42, blue: 0.40, alpha: 0.90)
+        )
+        #endif
+    }
+    public static var grammarUnderline: PlatformColor {
+        #if canImport(AppKit)
+        PlatformColor.dynamic(
+            light: PlatformColor(srgbRed: 0.14, green: 0.48, blue: 0.88, alpha: 0.86),
+            dark: PlatformColor(srgbRed: 0.38, green: 0.68, blue: 1.0, alpha: 0.90)
+        )
+        #else
+        PlatformColor.dynamic(
+            light: PlatformColor(red: 0.14, green: 0.48, blue: 0.88, alpha: 0.86),
+            dark: PlatformColor(red: 0.38, green: 0.68, blue: 1.0, alpha: 0.90)
+        )
+        #endif
+    }
 
     // MARK: Paragraphs and attribute sets
 

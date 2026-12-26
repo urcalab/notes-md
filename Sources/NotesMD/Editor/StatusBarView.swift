@@ -9,9 +9,13 @@ final class StatusBarView: NSView {
     private let words = NSTextField(labelWithString: "")
     private let position = NSTextField(labelWithString: "")
     private let sync = NSButton(title: "", target: nil, action: nil)
+    private let issues = NSButton(title: "", target: nil, action: nil)
     private var wordsAfterSync: NSLayoutConstraint!
     private var wordsAtStart: NSLayoutConstraint!
+    private var positionAfterIssues: NSLayoutConstraint!
+    private var positionAfterWords: NSLayoutConstraint!
     var onSyncClick: (() -> Void)?
+    var onIssuesClick: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -31,14 +35,27 @@ final class StatusBarView: NSView {
         sync.isHidden = true
         sync.translatesAutoresizingMaskIntoConstraints = false
         addSubview(sync)
+        issues.isBordered = false
+        issues.imagePosition = .imageLeading
+        issues.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        issues.target = self
+        issues.action = #selector(issuesClicked(_:))
+        issues.isHidden = true
+        issues.setContentCompressionResistancePriority(.required, for: .horizontal)
+        issues.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(issues)
         wordsAtStart = words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
         wordsAfterSync = words.leadingAnchor.constraint(equalTo: sync.trailingAnchor, constant: 16)
+        positionAfterWords = position.leadingAnchor.constraint(greaterThanOrEqualTo: words.trailingAnchor, constant: 12)
+        positionAfterIssues = position.leadingAnchor.constraint(equalTo: issues.trailingAnchor, constant: 14)
         NSLayoutConstraint.activate([
             sync.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             sync.centerYAnchor.constraint(equalTo: centerYAnchor),
             wordsAtStart,
             words.centerYAnchor.constraint(equalTo: centerYAnchor),
-            position.leadingAnchor.constraint(greaterThanOrEqualTo: words.trailingAnchor, constant: 12),
+            issues.leadingAnchor.constraint(greaterThanOrEqualTo: words.trailingAnchor, constant: 12),
+            issues.centerYAnchor.constraint(equalTo: centerYAnchor),
+            positionAfterWords,
             position.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             position.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -68,6 +85,26 @@ final class StatusBarView: NSView {
 
     @objc private func syncClicked(_ sender: Any?) {
         onSyncClick?()
+    }
+
+    func showIssues(count: Int) {
+        issues.isHidden = count == 0
+        positionAfterWords.isActive = count == 0
+        positionAfterIssues.isActive = count > 0
+        guard count > 0 else { return }
+        let label = count == 1 ? " 1 issue" : " \(count) issues"
+        issues.image = NSImage(systemSymbolName: "text.badge.checkmark", accessibilityDescription: "Spelling and grammar issues")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular))
+        issues.attributedTitle = NSAttributedString(string: label, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: Theme.secondaryText,
+        ])
+        issues.contentTintColor = Theme.grammarUnderline
+        issues.toolTip = "Jump to next English spelling or grammar issue (⌘;)"
+    }
+
+    @objc private func issuesClicked(_ sender: Any?) {
+        onIssuesClick?()
     }
 
     var wordsText: String { words.stringValue }

@@ -14,6 +14,8 @@ import UIKit
 public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// Characters of the paragraphs that hold the selection; empty when the editor isn't focused.
     public private(set) var activeRange = NSRange(location: 0, length: 0)
+    /// Spelling and grammar issues drawn as subtle wavy underlines under the text.
+    public private(set) var writingIssues: [WritingIssue] = []
     /// The image a `![alt](path)` line links to, if it can be shown.
     public var imageProvider: ((String) -> PlatformImage?)?
     /// The side of a task's checkbox: 14 pt on the Mac, a little larger for fingers on iOS.
@@ -41,6 +43,53 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
         activeRange = range
         invalidate(old)
         invalidate(range)
+    }
+
+    public func setWritingIssues(_ issues: [WritingIssue]) {
+        guard issues != writingIssues else { return }
+        let old = writingIssues
+        writingIssues = issues
+        invalidateIssueDisplay(old)
+        invalidateIssueDisplay(issues)
+    }
+
+    /// Drops issues overlapping an edit and shifts later ones, so underlines stay aligned
+    /// while the debounced checker runs.
+    public func adjustWritingIssues(forEditedRange edited: NSRange, changeInLength delta: Int) {
+        guard !writingIssues.isEmpty else { return }
+        let oldEnd = NSMaxRange(edited) - delta
+        var updated: [WritingIssue] = []
+        updated.reserveCapacity(writingIssues.count)
+        for issue in writingIssues {
+            let issueEnd = NSMaxRange(issue.range)
+            if issueEnd <= edited.location {
+                updated.append(issue)
+            } else if issue.range.location >= oldEnd {
+                let shifted = NSRange(location: max(0, issue.range.location + delta), length: issue.range.length)
+                updated.append(WritingIssue(
+                    range: shifted,
+                    kind: issue.kind,
+                    message: issue.message,
+                    original: issue.original,
+                    suggestions: issue.suggestions
+                ))
+            }
+        }
+        setWritingIssues(updated)
+    }
+
+    public func writingIssue(at characterIndex: Int) -> WritingIssue? {
+        writingIssues.first { NSLocationInRange(characterIndex, $0.range) }
+    }
+
+    private func invalidateIssueDisplay(_ issues: [WritingIssue]) {
+        guard let length = textStorage?.length, length > 0 else { return }
+        for issue in issues {
+            guard issue.range.location < length else { continue }
+            let clamped = NSRange(location: issue.range.location, length: min(issue.range.length, length - issue.range.location))
+            guard clamped.length > 0 else { continue }
+            invalidateDisplay(forCharacterRange: clamped)
+        }
     }
 
     private func invalidate(_ range: NSRange) {
@@ -222,6 +271,7 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
             let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
             drawCheckboxes(storage, characters, container, origin)
             drawImages(storage, characters, container, origin)
+            drawWritingIssues(storage, characters, container, origin)
         }
     }
 
@@ -302,6 +352,36 @@ public final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelega
                 ], width: side * 0.12, .white)
             } else {
                 Draw.strokeRounded(box.insetBy(dx: 0.5, dy: 0.5), radius: radius, width: 1.2, Theme.checkboxBorder)
+            }
+        }
+    }
+
+    private func drawWritingIssues(_ storage: NSTextStorage, _ characters: NSRange, _ container: NSTextContainer, _ origin: CGPoint) {
+        guard !writingIssues.isEmpty, storage.length > 0 else { return }
+        let visibleStart = characters.location
+        let visibleEnd = NSMaxRange(characters)
+        let noSelection = NSRange(location: NSNotFound, length: 0)
+        for issue in writingIssues {
+            guard issue.range.location < storage.length else { continue }
+            let clamped = NSRange(
+                location: issue.range.location,
+                length: min(issue.range.length, storage.length - issue.range.location)
+            )
+            guard clamped.length > 0, NSMaxRange(clamped) > visibleStart, clamped.location < visibleEnd else { continue }
+            let glyphs = glyphRange(forCharacterRange: clamped, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { continue }
+            let color = issue.kind == .spelling ? Theme.spellingUnderline : Theme.grammarUnderline
+            enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: noSelection, in: container) { rect, _ in
+                let startGlyph = self.glyphIndex(for: CGPoint(x: rect.minX + 1, y: rect.midY), in: container)
+                let fragment = self.lineFragmentRect(forGlyphAt: startGlyph, effectiveRange: nil)
+                let baseline = fragment.minY + self.location(forGlyphAt: startGlyph).y
+                let y = min(rect.maxY - 1, baseline + 2.5)
+                Draw.wavyUnderline(
+                    from: origin.x + rect.minX,
+                    to: origin.x + rect.maxX,
+                    y: origin.y + y,
+                    color
+                )
             }
         }
     }

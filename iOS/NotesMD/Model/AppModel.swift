@@ -28,6 +28,11 @@ final class AppModel {
             applyPalette()
         }
     }
+    var writingCheckEnabled: Bool {
+        didSet {
+            WritingSettings.isEnabled = writingCheckEnabled
+        }
+    }
 
     private var syncs: [String: RepoSync] = [:]
     private var pending: [String: Task<Void, Never>] = [:]
@@ -44,6 +49,7 @@ final class AppModel {
 
     init() {
         paletteID = UserDefaults.standard.string(forKey: Self.paletteKey) ?? Palette.emerald.id
+        writingCheckEnabled = WritingSettings.isEnabled
         if let data = UserDefaults.standard.data(forKey: Self.repositoriesKey),
            let saved = try? JSONDecoder().decode([GitHubRepository].self, from: data) {
             repositories = saved

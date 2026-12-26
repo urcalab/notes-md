@@ -55,10 +55,32 @@ struct NoteEditorView: View {
 
     @ToolbarContentBuilder
     private func toolbar(_ controller: NoteEditorController) -> some ToolbarContent {
+        if !controller.writingIssues.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    controller.reviewNextWritingIssue()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.badge.checkmark")
+                        Text("\(controller.writingIssues.count)")
+                            .font(.footnote.monospacedDigit())
+                    }
+                }
+                .accessibilityLabel("\(controller.writingIssues.count) spelling or grammar issues")
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if let url = controller.fileURL {
                     ShareLink(item: url)
+                }
+                Button {
+                    model.writingCheckEnabled.toggle()
+                } label: {
+                    Label(
+                        model.writingCheckEnabled ? "Disable English Checking" : "Enable English Checking",
+                        systemImage: "text.badge.checkmark"
+                    )
                 }
                 Button("Delete Note", systemImage: "trash", role: .destructive) {
                     controller.delete()

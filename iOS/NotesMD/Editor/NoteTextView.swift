@@ -19,10 +19,14 @@ final class NoteTextView: UITextView {
         alwaysBounceVertical = true
         keyboardDismissMode = .interactive
         autocorrectionType = .default
+        spellCheckingType = WritingSettings.isEnabled ? .no : .default
         smartQuotesType = .no
         smartDashesType = .no
         smartInsertDeleteType = .no
         dataDetectorTypes = []
+        styler.onCharactersEdited = { [weak markdownLayout] range, delta in
+            markdownLayout?.adjustWritingIssues(forEditedRange: range, changeInLength: delta)
+        }
         applyTheme()
     }
 
@@ -158,6 +162,28 @@ final class NoteTextView: UITextView {
 
     func link(at point: CGPoint) -> String? {
         characterIndex(at: point).flatMap { textStorage.attribute(.mdLink, at: $0, effectiveRange: nil) as? String }
+    }
+
+    func writingIssue(at point: CGPoint) -> WritingIssue? {
+        characterIndex(at: point).flatMap { markdownLayout.writingIssue(at: $0) }
+    }
+
+    func applyWritingSuggestion(_ suggestion: WritingIssue.Suggestion, for issue: WritingIssue) {
+        let length = textStorage.length
+        guard issue.range.location <= length else { return }
+        let clamped = NSRange(location: issue.range.location, length: min(issue.range.length, length - issue.range.location))
+        replace(clamped, with: suggestion.replacement)
+        selectedRange = NSRange(location: clamped.location + (suggestion.replacement as NSString).length, length: 0)
+    }
+
+    func rect(for range: NSRange) -> CGRect {
+        let length = textStorage.length
+        guard length > 0 else { return CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1) }
+        let location = min(range.location, length - 1)
+        let clamped = NSRange(location: location, length: max(1, min(range.length, length - location)))
+        let glyphs = markdownLayout.glyphRange(forCharacterRange: clamped, actualCharacterRange: nil)
+        let bounding = markdownLayout.boundingRect(forGlyphRange: glyphs, in: textContainer)
+        return bounding.offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
     }
 
     var imageLinks: [String] {

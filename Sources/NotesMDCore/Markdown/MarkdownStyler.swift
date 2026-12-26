@@ -38,6 +38,8 @@ public final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     enum LineKind: Equatable { case text, openingFence, closingFence, code, frontMatter }
 
     public var fileKind: FileKind = .markdown
+    /// Called on character edits so overlays (like spelling/grammar underlines) stay aligned.
+    public var onCharactersEdited: ((NSRange, Int) -> Void)?
     private var kinds: [LineKind] = []
     /// Characters edited since the last `flush`, in current coordinates.
     private var pending: NSRange?
@@ -56,6 +58,7 @@ public final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
         pending = Self.merge(pending, with: editedRange, changeInLength: delta)
+        onCharactersEdited?(editedRange, delta)
     }
 
     /// Styles the lines edited since the last call, as a change of attributes only (which

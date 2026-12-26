@@ -22,8 +22,11 @@ final class MarkdownTextView: ColumnTextView, NSPopoverDelegate {
     var onFocusChange: ((Bool) -> Void)?
     /// Stores a dropped or pasted image and returns the Markdown that links to it, or nil.
     var onImageDrop: ((ImageSource) -> String?)?
+    var onNextWritingIssue: (() -> Void)?
 
     private var linkPopover: NSPopover?
+    private var issuePopover: NSPopover?
+    private var contextMenuIssue: WritingIssue?
     var activeLinkPopoverController: LinkPopoverViewController? {
         linkPopover?.contentViewController as? LinkPopoverViewController
     }
@@ -110,6 +113,7 @@ final class MarkdownTextView: ColumnTextView, NSPopoverDelegate {
     // MARK: Mouse
 
     override func mouseDown(with event: NSEvent) {
+        issuePopover?.close()
         let point = convert(event.locationInWindow, from: nil)
         if markdownEnabled, let storage = textStorage, let index = characterIndex(under: point) {
             var taskRange = NSRange()
@@ -341,11 +345,118 @@ final class MarkdownTextView: ColumnTextView, NSPopoverDelegate {
         popover.show(relativeTo: popoverAnchorRect(for: targetRange), of: self, preferredEdge: .maxY)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let point = convert(event.locationInWindow, from: nil)
+        guard isEditable,
+              let markdownLayout = layoutManager as? MarkdownLayoutManager,
+              let index = characterIndex(under: point),
+              let issue = markdownLayout.writingIssue(at: index)
+        else {
+            contextMenuIssue = nil
+            return menu
+        }
+        contextMenuIssue = issue
+        var insertAt = 0
+
+        let title = issue.kind == .spelling ? "Spelling: \(issue.message)" : "Grammar: \(issue.message)"
+        let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.insertItem(header, at: insertAt)
+        insertAt += 1
+
+        for (idx, suggestion) in issue.suggestions.prefix(5).enumerated() {
+            let item = NSMenuItem(title: suggestion.label, action: #selector(applyContextMenuSuggestion(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = idx
+            menu.insertItem(item, at: insertAt)
+            insertAt += 1
+        }
+
+        if issue.kind == .spelling {
+            let ignore = NSMenuItem(title: "Ignore “\(issue.original)”", action: #selector(ignoreContextMenuWord(_:)), keyEquivalent: "")
+            ignore.target = self
+            menu.insertItem(ignore, at: insertAt)
+            insertAt += 1
+        }
+
+        menu.insertItem(.separator(), at: insertAt)
+        return menu
+    }
+
+    @objc private func applyContextMenuSuggestion(_ sender: NSMenuItem) {
+        guard let issue = contextMenuIssue,
+              sender.tag >= 0, sender.tag < issue.suggestions.count else { return }
+        applyWritingSuggestion(issue.suggestions[sender.tag], for: issue)
+        contextMenuIssue = nil
+    }
+
+    @objc private func ignoreContextMenuWord(_ sender: Any?) {
+        guard let issue = contextMenuIssue else { return }
+        WritingSettings.ignoreWord(issue.original)
+        contextMenuIssue = nil
+    }
+
+    func applyWritingSuggestion(_ suggestion: WritingIssue.Suggestion, for issue: WritingIssue) {
+        let length = (string as NSString).length
+        guard issue.range.location <= length else { return }
+        let clamped = NSRange(location: issue.range.location, length: min(issue.range.length, length - issue.range.location))
+        insertText(suggestion.replacement, replacementRange: clamped)
+        setSelectedRange(NSRange(location: clamped.location + (suggestion.replacement as NSString).length, length: 0))
+        undoManager?.setActionName(issue.kind == .spelling ? "Correct Spelling" : "Fix Grammar")
+    }
+
+    func showWritingIssuePopover(for issue: WritingIssue, index: Int, total: Int) {
+        linkPopover?.close()
+        issuePopover?.close()
+        let length = (string as NSString).length
+        guard issue.range.location <= length else { return }
+        let clamped = NSRange(location: issue.range.location, length: min(issue.range.length, length - issue.range.location))
+        setSelectedRange(clamped)
+        scrollRangeToVisible(clamped)
+
+        let controller = WritingIssuePopoverViewController(issue: issue, index: index, total: total)
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.delegate = self
+
+        controller.onApply = { [weak self, weak popover] suggestion in
+            popover?.close()
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+            self.applyWritingSuggestion(suggestion, for: issue)
+        }
+        controller.onIgnore = { [weak self, weak popover] in
+            popover?.close()
+            WritingSettings.ignoreWord(issue.original)
+            if let self { self.window?.makeFirstResponder(self) }
+        }
+        controller.onNext = { [weak self, weak popover] in
+            popover?.close()
+            self?.onNextWritingIssue?()
+        }
+
+        issuePopover = popover
+        popover.show(relativeTo: popoverAnchorRect(for: clamped), of: self, preferredEdge: .maxY)
+    }
+
+    @objc func checkNextWritingIssue(_ sender: Any?) {
+        onNextWritingIssue?()
+    }
+
+    @objc func toggleWritingChecker(_ sender: Any?) {
+        WritingSettings.isEnabled.toggle()
+    }
+
     func popoverDidClose(_ notification: Notification) {
-        if let closed = notification.object as? NSPopover, closed === linkPopover {
-            linkPopover = nil
-            if window?.isKeyWindow == true {
-                window?.makeFirstResponder(self)
+        if let closed = notification.object as? NSPopover {
+            if closed === linkPopover {
+                linkPopover = nil
+                if window?.isKeyWindow == true { window?.makeFirstResponder(self) }
+            } else if closed === issuePopover {
+                issuePopover = nil
+                if window?.isKeyWindow == true { window?.makeFirstResponder(self) }
             }
         }
     }
@@ -421,6 +532,14 @@ final class MarkdownTextView: ColumnTextView, NSPopoverDelegate {
         switch item.action {
         case #selector(toggleBoldMarkdown(_:)), #selector(toggleItalicMarkdown(_:)), #selector(insertLink(_:)):
             return markdownEnabled && isEditable
+        case #selector(toggleWritingChecker(_:)):
+            if let menuItem = item as? NSMenuItem {
+                menuItem.state = WritingSettings.isEnabled ? .on : .off
+            }
+            return true
+        case #selector(checkNextWritingIssue(_:)):
+            let issues = (layoutManager as? MarkdownLayoutManager)?.writingIssues ?? []
+            return isEditable && WritingSettings.isEnabled && !issues.isEmpty
         default:
             return super.validateUserInterfaceItem(item)
         }

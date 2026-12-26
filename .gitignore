@@ -2,6 +2,7 @@
 build/
 .swiftpm/
 DerivedData/
+Tools/HarperBridge/target/
 
 # Xcode
 xcuserdata/

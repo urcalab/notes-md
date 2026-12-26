@@ -9,8 +9,13 @@ let package = Package(
         .library(name: "NotesMDCore", targets: ["NotesMDCore"]),
     ],
     targets: [
+        .binaryTarget(
+            name: "HarperCore",
+            path: "Frameworks/HarperCore.xcframework"
+        ),
         .target(
             name: "NotesMDCore",
+            dependencies: ["HarperCore"],
             path: "Sources/NotesMDCore"
         ),
         .executableTarget(
