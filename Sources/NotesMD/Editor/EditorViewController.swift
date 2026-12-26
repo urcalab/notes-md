@@ -4,14 +4,10 @@ import NotesMDCore
 /// Shows one file at a time and saves it on its own: shortly after typing stops, when switching
 /// files, and when the app goes to the background or quits.
 ///
-/// In a Git repository it marks the lines changed since the last commit, and can switch to a
-/// read-only view of those changes ("Compare with Last Commit").
+/// In a Git repository it marks the lines changed since the last commit in the left margin.
 final class EditorViewController: NSViewController, NSTextViewDelegate {
     private(set) var fileURL: URL?
-    /// A file deleted since the last commit, whose changes are on screen. (It can't be edited.)
-    private(set) var deletedFileURL: URL?
-    private(set) var isShowingChanges = false
-    /// Called when the file, or whether its changes are on screen, changes.
+    /// Called when the open file changes.
     var onFileChange: ((URL?) -> Void)?
     /// Called for links to text files, so they open inside Notes MD.
     var onOpenFile: ((URL) -> Void)?
@@ -35,13 +31,11 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     private var reportedSaveError = false
     private var isEditing = false
 
-    private let diffViewController = DiffViewController()
     private let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 800, height: StatusBarView.height))
     private let images = ImageStore()
     private var wordCountTask: Task<Void, Never>?
     private var totalWords: Int?
     private var markersTask: Task<Void, Never>?
-    private var diffTask: Task<Void, Never>?
     private var placeholderOffersFolder = true
 
     static let saveDelay: TimeInterval = 0.6
@@ -83,7 +77,6 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
             self?.isEditing = focused
             self?.updateActiveLines()
         }
-        textView.onChangeMarkerClick = { [weak self] in self?.setShowingChanges(true) }
         textView.onImageDrop = { [weak self] source in self?.storeImage(source) }
         markdownLayout.imageProvider = { [weak self] link in
             guard let self else { return nil }
@@ -110,11 +103,6 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         statusBar.frame = NSRect(x: 0, y: 0, width: 800, height: barHeight)
         statusBar.autoresizingMask = [.width, .maxYMargin]
         root.addSubview(statusBar)
-        addChild(diffViewController)
-        diffViewController.view.frame = scrollView.frame
-        diffViewController.view.autoresizingMask = [.width, .height]
-        diffViewController.view.isHidden = true
-        root.addSubview(diffViewController.view)
         root.addSubview(placeholder)
         root.addSubview(openFolderButton)
         NSLayoutConstraint.activate([
@@ -151,7 +139,6 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         placeholder.textColor = palette.secondaryText
         view.needsDisplay = true
         statusBar.applyTheme()
-        diffViewController.applyThemeColors()
     }
 
     // MARK: Status bar
@@ -217,20 +204,16 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         updateVisibility()
     }
 
-    /// Shows the editor, the changes, or the placeholder, whichever applies.
+    /// Shows the editor or the placeholder, whichever applies.
     private func updateVisibility() {
         let hasFile = fileURL != nil
-        let showsChanges = isShowingChanges && (hasFile || deletedFileURL != nil)
-        scrollView.isHidden = !hasFile || showsChanges
-        diffViewController.view.isHidden = !showsChanges
-        placeholder.isHidden = hasFile || showsChanges
+        scrollView.isHidden = !hasFile
+        placeholder.isHidden = hasFile
         openFolderButton.isHidden = placeholder.isHidden || !placeholderOffersFolder
     }
 
     func focus() {
-        if isShowingChanges, fileURL != nil || deletedFileURL != nil {
-            view.window?.makeFirstResponder(diffViewController.textViewForFocus)
-        } else if fileURL != nil {
+        if fileURL != nil {
             view.window?.makeFirstResponder(textView)
         }
     }
@@ -242,7 +225,6 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     func open(_ url: URL) -> Bool {
         if url == fileURL { return true }
         saveNow()
-        deletedFileURL = nil
         let text: String
         do {
             text = try Self.read(url)
@@ -267,7 +249,6 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     func close(message: String = "Select a file.") {
         saveNow()
         fileURL = nil
-        deletedFileURL = nil
         styler.reset()
         textView.textStorage?.setAttributedString(NSAttributedString())
         textView.changeMarkers = LineDiff.Markers()
@@ -420,64 +401,32 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     // MARK: Changes since the last commit
 
-    /// Shows (or hides) the changes of the open file instead of the editor.
-    func setShowingChanges(_ showing: Bool) {
-        guard showing != isShowingChanges, gitBase != nil || !showing else { return }
-        if showing { saveNow() }
-        isShowingChanges = showing
-        if !showing, deletedFileURL != nil {
-            deletedFileURL = nil
-            showPlaceholder("Select a file.")
-        }
-        updateVisibility()
-        updateChanges()
-        focus()
-        onFileChange?(fileURL)
-    }
-
-    /// Shows what a file deleted since the last commit used to contain.
-    func showDeletedFile(_ url: URL) {
-        close()
-        deletedFileURL = url
-        isShowingChanges = true
-        updateVisibility()
-        updateChanges()
-        onFileChange?(nil)
-    }
-
     /// Call when the Git status or the last commit changed.
     func gitDidChange() {
         updateChanges()
     }
 
-    /// Recomputes the margin markers and, when it's on screen, the list of changes.
+    /// Recomputes the margin markers for lines changed since the last commit.
     private func updateChanges(after delay: Duration = .zero) {
         markersTask?.cancel()
-        guard let gitBase, let url = fileURL ?? deletedFileURL else {
+        guard let gitBase, let url = fileURL else {
             textView.changeMarkers = LineDiff.Markers()
             return
         }
-        let deleted = fileURL == nil
-        let text = deleted ? "" : textView.string
-        let showsChanges = isShowingChanges
+        let text = textView.string
         markersTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             let base = await gitBase(url)
-            guard !Task.isCancelled, let self, url == self.fileURL ?? self.deletedFileURL else { return }
-            if !deleted {
-                let old = base.text
-                let markers: LineDiff.Markers
-                switch base {
-                case .none: markers = LineDiff.Markers()
-                default: markers = await Task.detached { LineDiff.markers(old: old, new: text) }.value
-                }
-                guard !Task.isCancelled else { return }
-                self.textView.changeMarkers = markers
+            guard !Task.isCancelled, let self, url == self.fileURL else { return }
+            let old = base.text
+            let markers: LineDiff.Markers
+            switch base {
+            case .none: markers = LineDiff.Markers()
+            default: markers = await Task.detached { LineDiff.markers(old: old, new: text) }.value
             }
-            if showsChanges {
-                await self.diffViewController.show(fileName: url.lastPathComponent, base: base, text: text, deleted: deleted)
-            }
+            guard !Task.isCancelled else { return }
+            self.textView.changeMarkers = markers
         }
     }
 

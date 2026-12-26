@@ -118,12 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func newFile(_ sender: Any?) {
-        windowController?.sidebar.show(.files)
         windowController?.sidebar.files.createItem(directory: false)
     }
 
     @objc func newFolder(_ sender: Any?) {
-        windowController?.sidebar.show(.files)
         windowController?.sidebar.files.createItem(directory: true)
     }
 

@@ -16,13 +16,17 @@ class ColumnTextView: NSTextView {
 /// The editing surface: a plain-text NSTextView with the few Markdown behaviors a WYSIWYG
 /// editor needs (checkboxes, links, lists, bold and italic), and marks in the left margin for
 /// the lines changed since the last commit.
-final class MarkdownTextView: ColumnTextView {
+final class MarkdownTextView: ColumnTextView, NSPopoverDelegate {
     var markdownEnabled = true
     var onOpenLink: ((String) -> Void)?
     var onFocusChange: ((Bool) -> Void)?
-    var onChangeMarkerClick: (() -> Void)?
     /// Stores a dropped or pasted image and returns the Markdown that links to it, or nil.
     var onImageDrop: ((ImageSource) -> String?)?
+
+    private var linkPopover: NSPopover?
+    var activeLinkPopoverController: LinkPopoverViewController? {
+        linkPopover?.contentViewController as? LinkPopoverViewController
+    }
 
     var changeMarkers = LineDiff.Markers() {
         didSet { if changeMarkers != oldValue { needsDisplay = true } }
@@ -107,10 +111,6 @@ final class MarkdownTextView: ColumnTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if !changeMarkers.markers.isEmpty, point.x < textContainerOrigin.x, point.x > markerX - 12 {
-            onChangeMarkerClick?()
-            return
-        }
         if markdownEnabled, let storage = textStorage, let index = characterIndex(under: point) {
             var taskRange = NSRange()
             if let checked = storage.attribute(.mdTask, at: index, effectiveRange: &taskRange) as? Bool {
@@ -265,7 +265,18 @@ final class MarkdownTextView: ColumnTextView {
         return storage.attribute(.mdCodeBlock, at: lineStart, effectiveRange: nil) != nil
     }
 
-    // MARK: Bold and italic
+    // MARK: Bold, italic and links
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if markdownEnabled, isEditable,
+           modifiers == .control,
+           event.charactersIgnoringModifiers?.lowercased() == "k" {
+            insertLink(self)
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     @objc func toggleBoldMarkdown(_ sender: Any?) {
         wrapSelection(with: "**")
@@ -273,6 +284,119 @@ final class MarkdownTextView: ColumnTextView {
 
     @objc func toggleItalicMarkdown(_ sender: Any?) {
         wrapSelection(with: "*")
+    }
+
+    @objc func insertLink(_ sender: Any?) {
+        guard markdownEnabled, isEditable else { return }
+        linkPopover?.close()
+        let text = string as NSString
+        let selection = selectedRange()
+
+        let targetRange: NSRange
+        let initialLabel: String
+        let initialURL: String
+        let isEditing: Bool
+
+        if let existing = MarkdownLink.existing(in: text, selection: selection) {
+            targetRange = existing.range
+            initialLabel = existing.label
+            initialURL = existing.url
+            isEditing = true
+        } else {
+            targetRange = selection
+            let selected = selection.length > 0 ? text.substring(with: selection) : ""
+            if let selectedURL = MarkdownLink.clipboardURL(from: selected) {
+                initialLabel = ""
+                initialURL = selectedURL
+            } else {
+                initialLabel = selected
+                initialURL = MarkdownLink.clipboardURL(from: NSPasteboard.general.string(forType: .string)) ?? ""
+            }
+            isEditing = false
+        }
+
+        let controller = LinkPopoverViewController(
+            initialURL: initialURL,
+            initialLabel: initialLabel,
+            isEditing: isEditing
+        )
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.delegate = self
+
+        controller.onSubmit = { [weak self, weak popover] label, url in
+            popover?.close()
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+            self.applyLink(label: label, url: url, replacing: targetRange, isEditing: isEditing)
+        }
+        controller.onCancel = { [weak self, weak popover] in
+            popover?.close()
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+        }
+
+        linkPopover = popover
+        popover.show(relativeTo: popoverAnchorRect(for: targetRange), of: self, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if let closed = notification.object as? NSPopover, closed === linkPopover {
+            linkPopover = nil
+            if window?.isKeyWindow == true {
+                window?.makeFirstResponder(self)
+            }
+        }
+    }
+
+    func applyLink(label: String, url: String, replacing range: NSRange, isEditing: Bool = false) {
+        let markdown = MarkdownLink.markdown(label: label, url: url)
+        guard !markdown.isEmpty else { return }
+        let length = (string as NSString).length
+        let location = min(range.location, length)
+        let clamped = NSRange(location: location, length: min(range.length, length - location))
+        insertText(markdown, replacementRange: clamped)
+        setSelectedRange(NSRange(location: clamped.location + (markdown as NSString).length, length: 0))
+        undoManager?.setActionName(isEditing ? "Edit Link" : "Insert Link")
+    }
+
+    private func popoverAnchorRect(for range: NSRange) -> NSRect {
+        let length = (string as NSString).length
+        let safeLocation = min(range.location, length)
+        let safeLength = min(range.length, length - safeLocation)
+        var rect: NSRect = .zero
+        if let layoutManager, let textContainer {
+            let origin = textContainerOrigin
+            if length == 0 {
+                let lineHeight = font?.boundingRectForFont.height ?? 18
+                rect = NSRect(x: origin.x, y: origin.y, width: 2, height: lineHeight)
+            } else if safeLength > 0 {
+                let glyphs = layoutManager.glyphRange(
+                    forCharacterRange: NSRange(location: safeLocation, length: safeLength),
+                    actualCharacterRange: nil
+                )
+                rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+                    .offsetBy(dx: origin.x, dy: origin.y)
+            } else if safeLocation >= length, !layoutManager.extraLineFragmentRect.isEmpty {
+                let extra = layoutManager.extraLineFragmentUsedRect
+                rect = NSRect(x: extra.minX + origin.x, y: extra.minY + origin.y, width: 2, height: extra.height)
+            } else {
+                let index = min(safeLocation, length - 1)
+                let glyph = layoutManager.glyphIndexForCharacter(at: index)
+                let bounding = layoutManager.boundingRect(
+                    forGlyphRange: NSRange(location: glyph, length: 1),
+                    in: textContainer
+                )
+                let x = safeLocation >= length ? bounding.maxX : bounding.minX
+                rect = NSRect(x: x + origin.x, y: bounding.minY + origin.y, width: 2, height: max(bounding.height, 16))
+            }
+        }
+        let visible = visibleRect
+        if !visible.isEmpty, !rect.intersects(visible) {
+            return NSRect(x: visible.midX, y: visible.midY, width: 2, height: 18)
+        }
+        return rect.isEmpty ? NSRect(x: textContainerOrigin.x, y: textContainerOrigin.y, width: 2, height: 18) : rect
     }
 
     /// Wraps the selection in `marker`, or unwraps it if it's already wrapped.
@@ -295,7 +419,7 @@ final class MarkdownTextView: ColumnTextView {
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(toggleBoldMarkdown(_:)), #selector(toggleItalicMarkdown(_:)):
+        case #selector(toggleBoldMarkdown(_:)), #selector(toggleItalicMarkdown(_:)), #selector(insertLink(_:)):
             return markdownEnabled && isEditable
         default:
             return super.validateUserInterfaceItem(item)

@@ -58,13 +58,11 @@ Files and folders whose name starts with a dot are left alone, as are files over
 | Move to Trash | ⌘⌫ in the tree, the trash button under it, or File › Move to Trash |
 | Go to the editor | Double-click the file |
 | Bold / italic | ⌘B / ⌘I |
+| Add or edit a link | ⌃K or ⌘K |
 | Add an image | Drop it on the note, or paste it |
 | Check a task | Click its checkbox |
 | Open a link | ⌘-click |
 | Find / replace | ⌘F / ⌥⌘F |
-| Files / Changes tab | ⌘1 / ⌘2 |
-| Compare with last commit | ⇧⌘D, the ± toolbar button, or a click on a margin mark |
-| Discard a change | The ↩ arrow next to it in Changes, or right-click |
 | Hide the sidebar | ⌃⌘S |
 | Theme and appearance | Notes MD › Settings… (⌘,) |
 | Sync with GitHub | File › Sync with GitHub, then ⌥⌘S to sync now |
@@ -85,11 +83,9 @@ When the folder is inside a Git repository:
 
 - The tree colors changed files and shows their status: **M** modified, **A** added, **U** untracked, **R** renamed, **D** deleted, **C** conflict. A folder with changes inside gets a dot.
 - The editor marks changed lines in the left margin, as you type: green for added, orange for modified, a red wedge where lines were removed.
-- The **Changes** tab lists the changed files. Selecting one shows its changes; double-clicking opens it for editing. Deleted files can be reviewed there too.
-- The arrow next to a change discards it, after asking: the file goes back to how it was in the last commit, and a copy of your version goes to the Trash. A new file goes to the Trash. Conflicts are left to Git.
 - The toolbar shows the branch, and how far it is ahead of or behind its upstream.
 
-Notes MD reads the repository with `git status` and `git show`, without taking Git's locks. Without sync, it only changes the repository when you discard a change (`git restore`, or `git rm --cached` for a new file). With sync on, it also commits, pulls and pushes, as described above.
+Notes MD reads the repository with `git status` and `git show`, without taking Git's locks. With sync on, it commits, pulls and pushes automatically, as described above.
 
 ## How it works
 
@@ -99,7 +95,7 @@ The code shared by both apps is the `NotesMDCore` library; the Mac app is `Sourc
 - `MarkdownLayoutManager` (TextKit 1) gives the syntax zero width outside the active line, and draws code backgrounds, quote bars, rules, checkboxes and images.
 - `ListEditing` handles Return and Tab in lists, as pure functions with tests.
 - `FileTreeViewController` shows the tree and follows changes on disk with FSEvents (`FolderWatcher`).
-- `GitMonitor` keeps `git status` current; `LineDiff` compares a file with its committed version, for the margin marks and for `DiffViewController`.
+- `GitMonitor` keeps `git status` current; `LineDiff` compares a file with its committed version for the margin marks.
 - `ImageImporter` stores dropped images; `ImageStore` loads them at display size.
 - `Palette` defines the themes; `ThemeSettings` saves the choice and tells the views to redraw.
 - `RepoSync` syncs a folder with GitHub's API: it remembers the blob each file had at the last sync, sends one commit with what changed here, and merges with `Merge3`. `GitSync` does the same on the Mac with git. `SaveMerge` merges when an editor saves over a file that a sync changed.

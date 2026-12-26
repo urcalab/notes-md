@@ -88,16 +88,6 @@ final class SnapshotTests: XCTestCase {
         (settings.window?.contentViewController as? SettingsViewController)?.view.needsDisplay = true
         try render(settingsView, to: outputURL.appendingPathComponent("settings.png"))
         ThemeSettings.palette = .system
-
-        // The Changes tab and the comparison with the last commit.
-        controller.showChangesList(nil)
-        let changes = try XCTUnwrap(find(NSTableView.self, in: controller.sidebar.changes.view))
-        try render(changes, to: outputURL.appendingPathComponent("changes.png"))
-        controller.toggleComparison(nil)
-        try await Task.sleep(for: .milliseconds(500))
-        let diff = try XCTUnwrap(find(ColumnTextView.self, in: controller.editor.view) { !($0 is MarkdownTextView) })
-        XCTAssertTrue(diff.string.contains("lines added"), diff.string)
-        try render(diff, to: outputURL.appendingPathComponent("diff.png"))
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

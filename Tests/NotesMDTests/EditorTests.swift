@@ -166,6 +166,84 @@ final class EditorTests: XCTestCase {
         XCTAssertNil(file.moved(from: URL(fileURLWithPath: "/a/not"), to: URL(fileURLWithPath: "/a/b")))
         XCTAssertEqual(file.moved(from: file, to: URL(fileURLWithPath: "/a/y.md"))?.path, "/a/y.md")
     }
+
+    func testMarkdownLinkFormattingAndParsing() {
+        XCTAssertEqual(MarkdownLink.markdown(label: "Docs", url: "https://example.com"), "[Docs](https://example.com)")
+        XCTAssertEqual(MarkdownLink.markdown(label: "", url: "https://example.com/guide"), "https://example.com/guide")
+        XCTAssertEqual(
+            MarkdownLink.markdown(label: "", url: "https://en.wikipedia.org/wiki/Swift_(language)"),
+            "<https://en.wikipedia.org/wiki/Swift_(language)>"
+        )
+        XCTAssertEqual(MarkdownLink.markdown(label: "", url: "notes/ideas.md"), "[notes/ideas.md](notes/ideas.md)")
+        XCTAssertEqual(MarkdownLink.markdown(label: "Note", url: "my folder/idea.md"), "[Note](<my folder/idea.md>)")
+        XCTAssertEqual(MarkdownLink.markdown(label: "Docs", url: "   "), "")
+
+        XCTAssertEqual(MarkdownLink.clipboardURL(from: " https://urcalab.com/path \n"), "https://urcalab.com/path")
+        XCTAssertEqual(MarkdownLink.clipboardURL(from: "mailto:hi@example.com"), "mailto:hi@example.com")
+        XCTAssertNil(MarkdownLink.clipboardURL(from: "just some text"))
+        XCTAssertNil(MarkdownLink.clipboardURL(from: "https://a.com\nhttps://b.com"))
+
+        let sample = "See [guide](https://example.com) and ![pic](a.png)" as NSString
+        let insideLabel = sample.range(of: "guide")
+        let existing = MarkdownLink.existing(in: sample, selection: NSRange(location: insideLabel.location + 2, length: 0))
+        XCTAssertEqual(existing, MarkdownLink.Existing(range: sample.range(of: "[guide](https://example.com)"), label: "guide", url: "https://example.com"))
+        let afterLink = NSMaxRange(sample.range(of: "[guide](https://example.com)"))
+        XCTAssertNil(MarkdownLink.existing(in: sample, selection: NSRange(location: afterLink, length: 0)))
+        let insideImage = sample.range(of: "pic")
+        XCTAssertNil(MarkdownLink.existing(in: sample, selection: NSRange(location: insideImage.location, length: 0)))
+    }
+
+    func testInsertAndEditLinkInEditorAndControlKOpensPopover() throws {
+        _ = NSApplication.shared
+        let url = try makeFile("links.md", "Visit site soon")
+        let (editor, textView) = try openEditor(url)
+        let window = NSWindow(contentViewController: editor)
+        defer { window.close() }
+        window.makeFirstResponder(textView)
+
+        let site = (textView.string as NSString).range(of: "site")
+        textView.setSelectedRange(site)
+        textView.applyLink(label: "site", url: "https://example.com", replacing: site)
+        XCTAssertEqual(textView.string, "Visit [site](https://example.com) soon")
+        let storage = try XCTUnwrap(textView.textStorage)
+        let styled = (textView.string as NSString).range(of: "site")
+        XCTAssertEqual(storage.attribute(.mdLink, at: styled.location, effectiveRange: nil) as? String, "https://example.com")
+
+        textView.undoManager?.undo()
+        XCTAssertEqual(textView.string, "Visit site soon")
+
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{0b}",
+            charactersIgnoringModifiers: "k",
+            isARepeat: false,
+            keyCode: 40
+        ))
+        textView.setSelectedRange(site)
+        textView.keyDown(with: event)
+        let popover = try XCTUnwrap(textView.activeLinkPopoverController)
+        _ = popover.view
+        XCTAssertEqual(popover.labelField.stringValue, "site")
+        popover.urlField.stringValue = "https://urcalab.com"
+        popover.onSubmit?(popover.labelField.stringValue, popover.urlField.stringValue)
+        XCTAssertEqual(textView.string, "Visit [site](https://urcalab.com) soon")
+
+        // Pressing Ctrl+K inside an existing link pre-fills both fields for editing.
+        let inside = (textView.string as NSString).range(of: "site")
+        textView.setSelectedRange(NSRange(location: inside.location + 1, length: 0))
+        textView.keyDown(with: event)
+        let editPopover = try XCTUnwrap(textView.activeLinkPopoverController)
+        _ = editPopover.view
+        XCTAssertEqual(editPopover.labelField.stringValue, "site")
+        XCTAssertEqual(editPopover.urlField.stringValue, "https://urcalab.com")
+        editPopover.onSubmit?("Urcalab", "https://urcalab.com/notes")
+        XCTAssertEqual(textView.string, "Visit [Urcalab](https://urcalab.com/notes) soon")
+    }
 }
 
 @MainActor

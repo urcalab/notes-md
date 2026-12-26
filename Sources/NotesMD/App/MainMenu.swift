@@ -65,14 +65,10 @@ enum MainMenu {
         bar.addSubmenu("Format", [
             item("Bold", #selector(MarkdownTextView.toggleBoldMarkdown(_:)), "b"),
             item("Italic", #selector(MarkdownTextView.toggleItalicMarkdown(_:)), "i"),
+            item("Add Link…", #selector(MarkdownTextView.insertLink(_:)), "k"),
         ])
 
         bar.addSubmenu("View", [
-            item("Files", #selector(MainWindowController.showFiles(_:)), "1"),
-            item("Changes", #selector(MainWindowController.showChangesList(_:)), "2"),
-            .separator(),
-            item("Compare with Last Commit", #selector(MainWindowController.toggleComparison(_:)), "d", [.command, .shift]),
-            .separator(),
             item("Toggle Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])

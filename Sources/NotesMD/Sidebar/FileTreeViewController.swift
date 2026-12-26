@@ -231,7 +231,6 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         let symbol = node.isDirectory ? "folder" : (FileKind(node.url) == .markdown ? "doc.text" : "doc")
         let change = node.isDirectory ? gitStatus?.folderChange(at: node.url.path) : gitStatus?.change(at: node.url.path)
         cell.configure(name: node.name, symbol: symbol, change: change, isFolder: node.isDirectory)
-        cell.onDiscard = nil
         return cell
     }
 
@@ -476,5 +475,78 @@ final class FileOutlineView: NSOutlineView {
         default:
             super.keyDown(with: event)
         }
+    }
+}
+
+extension GitChange {
+    var color: NSColor {
+        switch self {
+        case .untracked, .added: .systemGreen
+        case .renamed: .systemTeal
+        case .deleted: .systemRed
+        case .modified: .systemOrange
+        case .conflicted: .systemPurple
+        }
+    }
+}
+
+/// A row of the file tree: icon, name, and the Git status indicator on the right.
+final class FileCellView: NSTableCellView {
+    private let badge = NSTextField(labelWithString: "")
+    private var change: GitChange?
+    private var isFolder = false
+
+    convenience init(identifier: NSUserInterfaceItemIdentifier) {
+        self.init(frame: .zero)
+        self.identifier = identifier
+        let image = NSImageView()
+        let name = NSTextField(labelWithString: "")
+        name.lineBreakMode = .byTruncatingMiddle
+        name.usesSingleLineMode = true
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        badge.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        badge.alignment = .right
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [image, name, badge] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        imageView = image
+        textField = name
+        NSLayoutConstraint.activate([
+            image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            image.centerYAnchor.constraint(equalTo: centerYAnchor),
+            image.widthAnchor.constraint(equalToConstant: 16),
+            image.heightAnchor.constraint(equalToConstant: 16),
+            name.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5),
+            name.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badge.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 6),
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    func configure(name: String, symbol: String, change: GitChange?, isFolder: Bool) {
+        textField?.stringValue = name
+        imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        self.change = change
+        self.isFolder = isFolder
+        // Folders get a dot for "something inside changed"; files get the status letter.
+        badge.stringValue = change.map { isFolder ? "●" : $0.letter } ?? ""
+        badge.toolTip = change?.label
+        applyColors()
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyColors() }
+    }
+
+    private func applyColors() {
+        let selected = backgroundStyle == .emphasized
+        let tint = change?.color
+        textField?.textColor = selected ? .alternateSelectedControlTextColor : (tint.map { isFolder ? .labelColor : $0 } ?? .labelColor)
+        badge.textColor = selected ? .alternateSelectedControlTextColor : (tint ?? .secondaryLabelColor)
+        badge.font = .monospacedSystemFont(ofSize: isFolder ? 7 : NSFont.smallSystemFontSize, weight: .semibold)
     }
 }
