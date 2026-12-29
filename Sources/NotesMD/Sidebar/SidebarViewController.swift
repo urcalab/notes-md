@@ -1,28 +1,28 @@
 import AppKit
 import NotesMDCore
 
-/// The left column: the folder tree and its bottom actions bar.
+/// The left column: the Front list (recently updated notes) and its bottom actions bar.
 final class SidebarViewController: NSViewController {
-    let files = FileTreeViewController()
+    let front = FrontListViewController()
 
     private let container = NSView()
     private let actions = NSStackView()
     private var actionsHeight: NSLayoutConstraint!
-    /// Files and folders can be created once a folder is open.
+    var onBrowseRepo: (() -> Void)?
+    /// Actions are enabled once a repository is chosen.
     var hasFolder = false {
         didSet { updateActions() }
     }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 600))
         container.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(container)
 
-        // New file, new folder and trash, along the bottom like the editor's status bar.
         for (symbol, tip, action) in [
-            ("doc.badge.plus", "New File (⌘N)", #selector(newFile(_:))),
-            ("folder.badge.plus", "New Folder (⇧⌘N)", #selector(newFolder(_:))),
-            ("trash", "Move to Trash (⌘⌫)", #selector(trash(_:))),
+            ("square.and.pencil", "New Note (⌘N)", #selector(newNote(_:))),
+            ("folder", "Browse Repository… (⇧⌘O)", #selector(browseRepo(_:))),
+            ("trash", "Delete Note (⌘⌫)", #selector(deleteNote(_:))),
         ] {
             let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: self, action: action)
             button.isBordered = false
@@ -38,10 +38,10 @@ final class SidebarViewController: NSViewController {
         actions.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(actions)
 
-        addChild(files)
-        files.view.frame = container.bounds
-        files.view.autoresizingMask = [.width, .height]
-        container.addSubview(files.view)
+        addChild(front)
+        front.view.frame = container.bounds
+        front.view.autoresizingMask = [.width, .height]
+        container.addSubview(front.view)
 
         actionsHeight = actions.heightAnchor.constraint(equalToConstant: StatusBarView.height)
         NSLayoutConstraint.activate([
@@ -63,15 +63,15 @@ final class SidebarViewController: NSViewController {
         actionsHeight.constant = hasFolder ? StatusBarView.height : 0
     }
 
-    @objc private func newFile(_ sender: Any?) {
-        files.createItem(directory: false)
+    @objc private func newNote(_ sender: Any?) {
+        front.createNote()
     }
 
-    @objc private func newFolder(_ sender: Any?) {
-        files.createItem(directory: true)
+    @objc private func browseRepo(_ sender: Any?) {
+        onBrowseRepo?()
     }
 
-    @objc private func trash(_ sender: Any?) {
-        if !files.trashSelection() { NSSound.beep() }
+    @objc private func deleteNote(_ sender: Any?) {
+        if !front.deleteSelection() { NSSound.beep() }
     }
 }

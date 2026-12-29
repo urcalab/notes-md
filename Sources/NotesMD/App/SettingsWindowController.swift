@@ -1,11 +1,30 @@
 import AppKit
 import NotesMDCore
 
-/// Settings (⌘,): the color theme and whether the app is light, dark or follows the system.
+/// Settings (⌘,): repository configuration, theme, appearance, and writing checker.
 final class SettingsWindowController: NSWindowController {
+    private let controller = SettingsViewController()
+
+    var currentRepository: (() -> URL?)? {
+        get { controller.currentRepository }
+        set { controller.currentRepository = newValue }
+    }
+    var onChooseRepository: (() -> Void)? {
+        get { controller.onChooseRepository }
+        set { controller.onChooseRepository = newValue }
+    }
+    var onBrowseRepository: (() -> Void)? {
+        get { controller.onBrowseRepository }
+        set { controller.onBrowseRepository = newValue }
+    }
+    var onDefaultFolderChanged: (() -> Void)? {
+        get { controller.onDefaultFolderChanged }
+        set { controller.onDefaultFolderChanged = newValue }
+    }
+
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 290),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 390),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -13,16 +32,31 @@ final class SettingsWindowController: NSWindowController {
         window.title = "Settings"
         window.isReleasedWhenClosed = false
         super.init(window: window)
-        window.contentViewController = SettingsViewController()
+        window.contentViewController = controller
         window.center()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
     }
+
+    func refreshRepository() {
+        controller.refreshRepository()
+    }
 }
 
 final class SettingsViewController: NSViewController {
+    var currentRepository: (() -> URL?)?
+    var onChooseRepository: (() -> Void)?
+    var onBrowseRepository: (() -> Void)?
+    var onDefaultFolderChanged: (() -> Void)?
+
+    private let repoPathLabel = NSTextField(labelWithString: "No repository chosen")
+    private let chooseRepoButton = NSButton(title: "Choose…", target: nil, action: nil)
+    private let browseRepoButton = NSButton(title: "Browse Files…", target: nil, action: nil)
+    private let defaultFolderPopup = NSPopUpButton()
+    private var folderOptions: [String] = [""]
+
     private var swatches: [ThemeSwatch] = []
     private let appearancePicker = NSSegmentedControl(
         labels: ThemeSettings.Appearance.allCases.map(\.title),
@@ -33,6 +67,29 @@ final class SettingsViewController: NSViewController {
     private let writingCheck = NSButton(checkboxWithTitle: "Check English spelling and grammar", target: nil, action: nil)
 
     override func loadView() {
+        repoPathLabel.lineBreakMode = .byTruncatingMiddle
+        repoPathLabel.textColor = .secondaryLabelColor
+        repoPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        chooseRepoButton.bezelStyle = .rounded
+        chooseRepoButton.target = self
+        chooseRepoButton.action = #selector(chooseRepoClicked(_:))
+
+        browseRepoButton.bezelStyle = .rounded
+        browseRepoButton.target = self
+        browseRepoButton.action = #selector(browseRepoClicked(_:))
+
+        let repoButtons = NSStackView(views: [chooseRepoButton, browseRepoButton])
+        repoButtons.spacing = 8
+
+        let repoStack = NSStackView(views: [repoPathLabel, repoButtons])
+        repoStack.orientation = .vertical
+        repoStack.alignment = .leading
+        repoStack.spacing = 6
+
+        defaultFolderPopup.target = self
+        defaultFolderPopup.action = #selector(defaultFolderChosen(_:))
+
         swatches = Palette.all.map { palette in
             let swatch = ThemeSwatch(palette: palette)
             swatch.target = self
@@ -49,29 +106,40 @@ final class SettingsViewController: NSViewController {
         writingCheck.action = #selector(writingToggled(_:))
 
         let grid = NSGridView(views: [
+            [label("Repository:"), repoStack],
+            [label("New Notes Folder:"), defaultFolderPopup],
             [label("Theme:"), themes],
             [label("Appearance:"), appearancePicker],
             [label("Writing:"), writingCheck],
         ])
-        grid.rowSpacing = 22
+        grid.rowSpacing = 20
         grid.columnSpacing = 14
         grid.column(at: 0).xPlacement = .trailing
         grid.row(at: 0).yPlacement = .top
         grid.row(at: 1).yPlacement = .center
-        grid.row(at: 2).yPlacement = .center
+        grid.row(at: 2).yPlacement = .top
+        grid.row(at: 3).yPlacement = .center
+        grid.row(at: 4).yPlacement = .center
         grid.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
         root.addSubview(grid)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: root.topAnchor, constant: 28),
+            grid.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
             grid.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             grid.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
-            grid.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -28),
+            grid.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
+            repoPathLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 390),
         ])
         view = root
         NotificationCenter.default.addObserver(self, selector: #selector(writingSettingsChanged(_:)), name: WritingSettings.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(repositoryChanged(_:)), name: MainWindowController.repositoryDidChange, object: nil)
         update()
+    }
+
+    func refreshRepository() {
+        guard isViewLoaded else { return }
+        updateRepositoryUI()
     }
 
     private func label(_ text: String) -> NSTextField {
@@ -85,6 +153,57 @@ final class SettingsViewController: NSViewController {
         for swatch in swatches { swatch.isChosen = swatch.palette.id == current }
         appearancePicker.selectedSegment = ThemeSettings.Appearance.allCases.firstIndex(of: ThemeSettings.appearance) ?? 0
         writingCheck.state = WritingSettings.isEnabled ? .on : .off
+        updateRepositoryUI()
+    }
+
+    private func updateRepositoryUI() {
+        let repo = currentRepository?()
+        if let repo {
+            repoPathLabel.stringValue = (repo.path as NSString).abbreviatingWithTildeInPath
+            repoPathLabel.textColor = .labelColor
+            browseRepoButton.isEnabled = true
+            defaultFolderPopup.isEnabled = true
+
+            let folders = [""] + FrontStore.allFolders(in: repo)
+            folderOptions = folders
+            defaultFolderPopup.removeAllItems()
+            for folder in folders {
+                defaultFolderPopup.addItem(withTitle: folder.isEmpty ? "Repository Root" : folder)
+            }
+            let selected = FrontStore.load(in: repo).defaultFolder
+            if let index = folders.firstIndex(of: selected) {
+                defaultFolderPopup.selectItem(at: index)
+            } else {
+                defaultFolderPopup.selectItem(at: 0)
+            }
+        } else {
+            repoPathLabel.stringValue = "No repository chosen"
+            repoPathLabel.textColor = .secondaryLabelColor
+            browseRepoButton.isEnabled = false
+            defaultFolderPopup.isEnabled = false
+            defaultFolderPopup.removeAllItems()
+            defaultFolderPopup.addItem(withTitle: "Repository Root")
+        }
+    }
+
+    @objc private func chooseRepoClicked(_ sender: Any?) {
+        onChooseRepository?()
+    }
+
+    @objc private func browseRepoClicked(_ sender: Any?) {
+        onBrowseRepository?()
+    }
+
+    @objc private func defaultFolderChosen(_ sender: NSPopUpButton) {
+        guard let repo = currentRepository?() else { return }
+        let idx = sender.indexOfSelectedItem
+        guard idx >= 0, idx < folderOptions.count else { return }
+        FrontStore.setDefaultFolder(folderOptions[idx], in: repo)
+        onDefaultFolderChanged?()
+    }
+
+    @objc private func repositoryChanged(_ notification: Notification) {
+        updateRepositoryUI()
     }
 
     @objc private func themeChosen(_ sender: ThemeSwatch) {

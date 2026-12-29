@@ -47,7 +47,7 @@ final class SnapshotTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
 
         let textView = try XCTUnwrap(find(MarkdownTextView.self, in: window.contentView))
-        let outline = try XCTUnwrap(find(NSOutlineView.self, in: window.contentView))
+        let sidebarList = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
         XCTAssertFalse(textView.changeMarkers.markers.isEmpty, "the editor marks the changed lines")
         let statusBar = try XCTUnwrap(find(StatusBarView.self, in: controller.editor.view))
         XCTAssertTrue(statusBar.wordsText.hasSuffix("words"), statusBar.wordsText)
@@ -58,7 +58,7 @@ final class SnapshotTests: XCTestCase {
             window.appearance = NSAppearance(named: appearance)
             window.makeFirstResponder(nil)
             try render(textView, to: outputURL.appendingPathComponent("editor-\(name).png"))
-            try render(outline, to: outputURL.appendingPathComponent("sidebar-\(name).png"))
+            try render(sidebarList, to: outputURL.appendingPathComponent("sidebar-\(name).png"))
         }
 
         // Cursor on the link: that line's syntax shows.

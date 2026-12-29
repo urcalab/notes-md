@@ -34,6 +34,7 @@ final class SyncController {
     static let pullInterval: TimeInterval = 60
     static let backgroundInterval: TimeInterval = 5 * 60
     private static let enabledKey = "syncedRepositories"
+    private static let disabledKey = "disabledSyncRepositories"
 
     // MARK: Repository
 
@@ -71,14 +72,14 @@ final class SyncController {
 
     var isEnabled: Bool {
         guard let root, hasUpstream else { return false }
-        return Self.enabledRoots.contains(root.path)
+        return !Self.disabledRoots.contains(root.path)
     }
 
     func setEnabled(_ enabled: Bool) {
         guard let root, hasUpstream else { return }
-        var roots = Self.enabledRoots
-        if enabled { roots.insert(root.path) } else { roots.remove(root.path) }
-        UserDefaults.standard.set(roots.sorted(), forKey: Self.enabledKey)
+        var disabled = Self.disabledRoots
+        if enabled { disabled.remove(root.path) } else { disabled.insert(root.path) }
+        UserDefaults.standard.set(disabled.sorted(), forKey: Self.disabledKey)
         if !enabled {
             pending?.cancel()
             pending = nil
@@ -89,8 +90,8 @@ final class SyncController {
         if enabled { syncSoon(after: .zero) }
     }
 
-    private static var enabledRoots: Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: enabledKey) ?? [])
+    private static var disabledRoots: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: disabledKey) ?? [])
     }
 
     // MARK: When to sync
@@ -157,7 +158,7 @@ final class SyncController {
     }
 
     private func run(_ root: URL) async {
-        guard Self.enabledRoots.contains(root.path) else { return }
+        guard !Self.disabledRoots.contains(root.path) else { return }
         if self.root == root {
             status = .syncing
             onStatusChange?()

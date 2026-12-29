@@ -206,6 +206,25 @@ public actor RepoSync {
         }
         if local == remote.sha { return }
         let ours = try read(path)
+        if path == FrontStore.relativePath {
+            let theirsData = try await client.blob(remote.sha, in: repository)
+            let baseData: Data?
+            if let base {
+                let baseURL = basesFolder.appendingPathComponent(base)
+                if let cached = try? Data(contentsOf: baseURL) {
+                    baseData = cached
+                } else {
+                    baseData = try? await client.blob(base, in: repository)
+                }
+            } else {
+                baseData = nil
+            }
+            let merged = FrontStore.merge(base: baseData, ours: ours, theirs: theirsData)
+            if GitBlob.sha(of: merged, format: format) != remote.sha { plan.uploads[path] = merged }
+            plan.localWrites[path] = merged
+            plan.ours[path] = ours
+            return
+        }
         if Self.isText(path), ours.count <= Self.maxMergeSize, remote.size <= Self.maxMergeSize,
            let oursText = String(data: ours, encoding: .utf8),
            let baseString = try await baseText(base) {
@@ -278,6 +297,11 @@ public actor RepoSync {
             files[path] = GitBlob.sha(of: try Data(contentsOf: file), format: format)
         }
         if let scanError { throw scanError }
+        let manifestFile = directory.appendingPathComponent(FrontStore.relativePath)
+        if FileManager.default.fileExists(atPath: manifestFile.path),
+           let data = try? Data(contentsOf: manifestFile), data.count <= Self.maxFileSize {
+            files[FrontStore.relativePath] = GitBlob.sha(of: data, format: format)
+        }
         return files
     }
 
@@ -358,11 +382,13 @@ public actor RepoSync {
     // MARK: Rules
 
     static func isSynced(_ path: String) -> Bool {
-        !path.split(separator: "/").contains { $0.hasPrefix(".") }
+        if path == FrontStore.relativePath { return true }
+        return !path.split(separator: "/").contains { $0.hasPrefix(".") }
     }
 
     static func isText(_ path: String) -> Bool {
-        ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text"].contains((path as NSString).pathExtension.lowercased())
+        if path == FrontStore.relativePath { return true }
+        return ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text"].contains((path as NSString).pathExtension.lowercased())
     }
 
     static func commitMessage(uploads: Set<String>, deletes: Set<String>, remote: [String: GitHubClient.RemoteFile], device: String) -> String {

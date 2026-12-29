@@ -1,7 +1,7 @@
 import NotesMDCore
 import SwiftUI
 
-/// The GitHub token and the theme.
+/// Repository selection & browser, GitHub token, theme, and writing checker settings.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -9,11 +9,48 @@ struct SettingsView: View {
     @State private var checking = false
     @State private var message: String?
     @State private var isError = false
+    @State private var showsPickRepo = false
+    @State private var defaultFolder = ""
 
     var body: some View {
         @Bindable var model = model
         NavigationStack {
             Form {
+                if model.hasToken {
+                    Section {
+                        if let repository = model.repository {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(repository.fullName)
+                                    .font(.headline)
+                                Text(model.statusText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            NavigationLink {
+                                RepoBrowserView(directory: nil)
+                            } label: {
+                                Label("Browse Repository Files", systemImage: "folder")
+                            }
+                            Picker("New Notes Folder", selection: $defaultFolder) {
+                                Text("Repository Root").tag("")
+                                ForEach(model.allRepoFolders(), id: \.self) { folder in
+                                    Text(folder).tag(folder)
+                                }
+                            }
+                            .onChange(of: defaultFolder) { _, newValue in
+                                model.setDefaultFolder(newValue)
+                            }
+                            Button("Change Repository…") { showsPickRepo = true }
+                        } else {
+                            Button("Choose Repository…") { showsPickRepo = true }
+                        }
+                    } header: {
+                        Text("Repository")
+                    } footer: {
+                        Text("Files you touch or add from Browse Repository appear on the Front, synced with your Mac.")
+                    }
+                }
+
                 Section {
                     SecureField(model.hasToken ? "Replace token" : "github_pat_…", text: $token)
                         .textInputAutocapitalization(.never)
@@ -24,6 +61,7 @@ struct SettingsView: View {
                     if model.hasToken {
                         Button("Sign Out", role: .destructive) {
                             model.setToken(nil)
+                            model.clearRepository()
                             message = nil
                         }
                     }
@@ -35,7 +73,7 @@ struct SettingsView: View {
                 } header: {
                     Text("GitHub")
                 } footer: {
-                    Text("Create a fine-grained token at github.com › Settings › Developer settings, with access to your notes repositories and the **Contents: Read and write** permission. It stays in this iPhone’s Keychain.")
+                    Text("Create a fine-grained token at github.com › Settings › Developer settings, with access to your notes repository and the **Contents: Read and write** permission. It stays in this iPhone’s Keychain.")
                 }
 
                 Section("Theme") {
@@ -67,8 +105,15 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .sheet(isPresented: $showsPickRepo) {
+                ChooseRepositoryView()
+            }
             .onAppear {
                 if model.hasToken { message = "Signed in to GitHub." }
+                defaultFolder = model.defaultFolderRelativePath()
+            }
+            .onChange(of: model.revision) {
+                defaultFolder = model.defaultFolderRelativePath()
             }
         }
     }
@@ -82,6 +127,7 @@ struct SettingsView: View {
             token = ""
             isError = false
             message = "Signed in. The token can reach \(repositories.count) \(repositories.count == 1 ? "repository" : "repositories")."
+            if model.repository == nil { showsPickRepo = true }
         } catch {
             isError = true
             message = error.localizedDescription
@@ -89,8 +135,8 @@ struct SettingsView: View {
     }
 }
 
-/// Picks one of the repositories the token can reach.
-struct AddRepositoryView: View {
+/// Picks the single GitHub repository to use as the notes backend.
+struct ChooseRepositoryView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var repositories: [GitHubRepository] = []
@@ -99,15 +145,14 @@ struct AddRepositoryView: View {
     @State private var error: String?
 
     private var shown: [GitHubRepository] {
-        let added = Set(model.repositories.map(\.id))
-        return repositories.filter { !added.contains($0.id) && (query.isEmpty || $0.fullName.localizedCaseInsensitiveContains(query)) }
+        repositories.filter { query.isEmpty || $0.fullName.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
         NavigationStack {
             List(shown) { repository in
                 Button {
-                    model.add(repository)
+                    model.selectRepository(repository)
                     dismiss()
                 } label: {
                     HStack {
@@ -116,6 +161,9 @@ struct AddRepositoryView: View {
                             Text(repository.owner).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if model.repository?.id == repository.id {
+                            Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                        }
                         if repository.isPrivate { Image(systemName: "lock").foregroundStyle(.secondary) }
                     }
                 }
@@ -130,7 +178,7 @@ struct AddRepositoryView: View {
                 }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
-            .navigationTitle("Add Repository")
+            .navigationTitle("Choose Repository")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -21,12 +21,12 @@ enum MainMenu {
         ])
 
         bar.addSubmenu("File", [
-            item("New File", #selector(AppDelegate.newFile(_:)), "n"),
-            item("New Folder", #selector(AppDelegate.newFolder(_:)), "n", [.command, .shift]),
+            item("New Note", #selector(AppDelegate.newFile(_:)), "n"),
             .separator(),
-            item("Open Folder…", #selector(AppDelegate.openFolder(_:)), "o"),
+            item("Choose Repository…", #selector(AppDelegate.openFolder(_:)), "o"),
+            item("Browse Repository…", #selector(MainWindowController.browseRepository(_:)), "o", [.command, .shift]),
             .separator(),
-            item("Move to Trash", #selector(MainWindowController.moveToTrash(_:))),
+            item("Delete Note", #selector(MainWindowController.moveToTrash(_:)), "\u{08}"),
             .separator(),
             item("Sync with GitHub", #selector(MainWindowController.toggleSync(_:))),
             item("Sync Now", #selector(MainWindowController.syncNow(_:)), "s", [.command, .option]),

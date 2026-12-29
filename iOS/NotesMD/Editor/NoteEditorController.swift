@@ -23,7 +23,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
     @ObservationIgnored private var saveTimer: Timer?
     @ObservationIgnored private var writingCheckTask: Task<Void, Never>?
     @ObservationIgnored private let images = ImageStore()
-    @ObservationIgnored var onSave: (() -> Void)?
+    @ObservationIgnored var onSave: ((URL) -> Void)?
+    @ObservationIgnored var onRename: ((URL, URL) -> Void)?
+    @ObservationIgnored var onDelete: ((URL) -> Void)?
     @ObservationIgnored var deviceName = "iPhone"
 
     static let saveDelay: TimeInterval = 0.8
@@ -95,7 +97,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
             if text != textView.text { textView.replaceAllKeepingCursor(with: text) }
             savedText = text
             isDirty = false
-            onSave?()
+            onSave?(url)
         } catch {
             // Stays dirty, so the next save tries again.
         }
@@ -109,6 +111,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let current = fileURL, FileManager.default.fileExists(atPath: current.path) {
             try FileManager.default.moveItem(at: current, to: wanted)
+            fileURL = wanted
+            onRename?(current, wanted)
+            return
         }
         fileURL = wanted
     }
@@ -120,8 +125,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
         namesFollowTitle = false
         // A new note left empty isn't kept.
         if let url = fileURL, (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try? FileManager.default.removeItem(at: url)
-            onSave?()
+            onDelete?(url)
         }
     }
 
@@ -129,8 +133,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate, UIGestureRecogni
     func delete() {
         saveTimer?.invalidate()
         isDirty = false
-        if let url = fileURL { try? FileManager.default.removeItem(at: url) }
-        onSave?()
+        if let url = fileURL {
+            onDelete?(url)
+        }
     }
 
     // MARK: UITextViewDelegate

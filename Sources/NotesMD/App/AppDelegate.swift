@@ -96,9 +96,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Menu actions
 
-    private lazy var settingsWindowController = SettingsWindowController()
+    private lazy var settingsWindowController: SettingsWindowController = {
+        let controller = SettingsWindowController()
+        controller.onChooseRepository = { [weak self] in self?.openFolder(nil) }
+        controller.onBrowseRepository = { [weak self] in
+            self?.windowController?.window?.makeKeyAndOrderFront(nil)
+            self?.windowController?.browseRepository(nil)
+        }
+        controller.currentRepository = { [weak self] in self?.windowController?.folderURL }
+        controller.onDefaultFolderChanged = { [weak self] in self?.windowController?.sync.filesChanged() }
+        return controller
+    }()
 
     @objc func showSettings(_ sender: Any?) {
+        settingsWindowController.refreshRepository()
         settingsWindowController.showWindow(nil)
     }
 
@@ -108,8 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Open"
-        panel.message = "Choose a folder to open in Notes MD"
+        panel.prompt = "Choose"
+        panel.message = "Choose your local Git repository for Notes MD"
         if let folder = windowController?.folderURL { panel.directoryURL = folder }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
@@ -118,11 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func newFile(_ sender: Any?) {
-        windowController?.sidebar.files.createItem(directory: false)
-    }
-
-    @objc func newFolder(_ sender: Any?) {
-        windowController?.sidebar.files.createItem(directory: true)
+        windowController?.sidebar.front.createNote()
     }
 
     @objc func saveDocument(_ sender: Any?) {
@@ -131,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(newFile(_:)), #selector(newFolder(_:)):
+        case #selector(newFile(_:)):
             return windowController?.folderURL != nil
         case #selector(saveDocument(_:)):
             return windowController?.editor.fileURL != nil

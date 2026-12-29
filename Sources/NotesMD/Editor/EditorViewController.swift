@@ -9,6 +9,8 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     private(set) var fileURL: URL?
     /// Called when the open file changes.
     var onFileChange: ((URL?) -> Void)?
+    /// Called after saving edits to a file.
+    var onDidSave: ((URL) -> Void)?
     /// Called for links to text files, so they open inside Notes MD.
     var onOpenFile: ((URL) -> Void)?
     /// What to compare a file against. Unset outside a Git repository.
@@ -21,7 +23,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     private var textView: MarkdownTextView!
     private var scrollView: NSScrollView!
     private let placeholder = NSTextField(labelWithString: "")
-    private let openFolderButton = NSButton(title: "Open Folder…", target: nil, action: #selector(AppDelegate.openFolder(_:)))
+    private let openFolderButton = NSButton(title: "Choose Repository…", target: nil, action: #selector(AppDelegate.openFolder(_:)))
 
     private var documentUndo = UndoManager()
     /// The text as last read from or written to disk.
@@ -122,7 +124,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
         applyThemeColors()
         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange(_:)), name: ThemeSettings.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(writingSettingsDidChange(_:)), name: WritingSettings.didChange, object: nil)
-        showPlaceholder("Open a folder to get started.", offerFolder: true)
+        showPlaceholder("Choose a Git repository to get started.", offerFolder: true)
     }
 
     // MARK: Theme
@@ -271,7 +273,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     func showNoFolder() {
         close()
-        showPlaceholder("Open a folder to get started.", offerFolder: true)
+        showPlaceholder("Choose a Git repository to get started.", offerFolder: true)
     }
 
     private func load(_ text: String, keepingSelection: Bool) {
@@ -338,6 +340,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
             savedText = text
             isDirty = false
             reportedSaveError = false
+            onDidSave?(url)
         } catch {
             // Stay dirty so the next change or switch tries again; report the problem once.
             guard !reportedSaveError, let window = view.window else { return }

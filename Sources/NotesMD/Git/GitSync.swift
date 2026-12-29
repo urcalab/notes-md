@@ -91,6 +91,13 @@ enum GitSync {
             let file = root.appendingPathComponent(path)
             let ours = try? await Git.run(["show", ":2:\(path)"], in: root)
             let theirs = try? await Git.run(["show", ":3:\(path)"], in: root)
+            if path == FrontStore.relativePath, let ours, let theirs {
+                let base = try? await Git.run(["show", ":1:\(path)"], in: root)
+                let merged = FrontStore.merge(base: base, ours: ours, theirs: theirs)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try merged.write(to: file, options: .atomic)
+                continue
+            }
             if let theirs {
                 try theirs.write(to: file, options: .atomic)
             } else {

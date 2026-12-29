@@ -5,8 +5,6 @@ import SwiftUI
 struct NoteEditorView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let repository: GitHubRepository
-    let folder: URL
     let note: URL?
     @State private var controller: NoteEditorController?
 
@@ -27,12 +25,21 @@ struct NoteEditorView: View {
                 model.editorDidOpen(controller)
                 return
             }
+            guard let folder = note?.deletingLastPathComponent() ?? model.defaultFolderURL() ?? model.repoFolder else { return }
             let controller = NoteEditorController(note: note, folder: folder)
             controller.deviceName = model.deviceName
-            controller.onSave = { [model, repository] in model.syncSoon(repository) }
+            controller.onSave = { [model] url in
+                model.touchFront(url)
+                model.syncSoon()
+            }
+            controller.onRename = { [model] oldURL, newURL in
+                model.renameFront(from: oldURL, to: newURL)
+            }
+            controller.onDelete = { [model] url in
+                model.deleteNote(url)
+            }
             model.editorDidOpen(controller)
             self.controller = controller
-            // A new note starts with the keyboard up, like Notes.
             if note == nil { DispatchQueue.main.async { controller.beginEditing() } }
             #if DEBUG
             if ScreenshotMode.shot == "editing" {

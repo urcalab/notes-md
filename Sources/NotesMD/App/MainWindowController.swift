@@ -12,6 +12,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private let branchButton = NSButton(title: "", target: nil, action: nil)
 
+    static let repositoryDidChange = Notification.Name("NotesMDRepositoryDidChange")
+
     private static let lastFolderKey = "lastFolder"
     private static let lastFileKey = "lastFile"
 
@@ -50,12 +52,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.center()
         window.setFrameAutosaveName("NotesMDWindow")
 
-        let files = sidebar.files
-        files.onOpenFile = { [weak self] url in self?.editFile(url) }
-        files.onFocusEditor = { [weak self] in self?.editor.focus() }
-        files.onItemMoved = { [weak self] old, new in self?.editor.itemMoved(from: old, to: new) }
-        files.onItemWillBeRemoved = { [weak self] url in self?.editor.itemWillBeRemoved(url) }
+        let front = sidebar.front
+        front.onOpenFile = { [weak self] url in self?.editFile(url) }
+        front.onFocusEditor = { [weak self] in self?.editor.focus() }
+        front.onDeleteFile = { [weak self] url in self?.fileWillBeDeleted(url) }
+        front.onBrowseRepo = { [weak self] in self?.browseRepository(nil) }
+        sidebar.onBrowseRepo = { [weak self] in self?.browseRepository(nil) }
         editor.onFileChange = { [weak self] url in self?.fileDidChange(url) }
+        editor.onDidSave = { [weak self] url in self?.fileDidSave(url) }
         editor.onOpenFile = { [weak self] url in self?.editFile(url, reveal: true) }
         git.onChange = { [weak self] in self?.gitDidChange() }
         sync.onStatusChange = { [weak self] in self?.updateSyncStatus() }
@@ -71,7 +75,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Folder and files
 
-    /// Shows `url` in the sidebar and opens `file`, or the file that was open last time.
+    /// Connects the single Git repository at `url`, initializes its Front list if needed, and
+    /// opens `file` or the most recently updated Front note.
     func openFolder(_ url: URL, file: URL? = nil) {
         let folder = url.canonical
         editor.saveNow()
@@ -80,17 +85,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         editor.gitBase = nil
         editor.folderURL = folder
         editor.close()
+        FrontStore.ensureInitialized(in: folder)
+        if let file { FrontStore.touch(file.canonical, in: folder) }
         sidebar.hasFolder = true
-        sidebar.files.gitStatus = nil
-        sidebar.files.setRoot(folder)
+        sidebar.front.gitStatus = nil
+        sidebar.front.setRoot(folder)
         watch([folder])
         UserDefaults.standard.set(folder.path, forKey: Self.lastFolderKey)
+        NotificationCenter.default.post(name: Self.repositoryDidChange, object: folder)
 
-        let last = UserDefaults.standard.string(forKey: Self.lastFileKey).map { URL(fileURLWithPath: $0) }
-        let candidate = file?.canonical ?? last
+        let last = UserDefaults.standard.string(forKey: Self.lastFileKey).map { URL(fileURLWithPath: $0).canonical }
+        let candidate = file?.canonical
+            ?? (last.flatMap { $0.path.hasPrefix(folder.path + "/") && FileManager.default.fileExists(atPath: $0.path) ? $0 : nil })
+            ?? sidebar.front.firstNoteURL
         if let candidate, candidate.path.hasPrefix(folder.path + "/"),
            FileManager.default.fileExists(atPath: candidate.path) {
-            sidebar.files.select(candidate)
+            sidebar.front.select(candidate)
             if editor.open(candidate) { editor.focus() }
         }
         updateTitle()
@@ -119,11 +129,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         watcher = FolderWatcher(urls: urls) { [weak self] paths in self?.filesChanged(paths) }
     }
 
-    /// Opens a file for editing (from the tree or a link).
+    /// Opens a file for editing (from the Front, Repo Browser, or a link).
     private func editFile(_ url: URL, reveal: Bool = true) {
+        if let folderURL, url.canonical.path.hasPrefix(folderURL.path + "/") {
+            if FrontStore.touch(url, in: folderURL) {
+                sidebar.front.reload()
+                sync.filesChanged()
+            }
+        }
         editor.open(url)
-        // Keep the open file selected in the tree, so its buttons and ⌘⌫ act on it.
-        if reveal { sidebar.files.select(url) }
+        if reveal { sidebar.front.select(url) }
+    }
+
+    private func fileDidSave(_ url: URL) {
+        if let folderURL {
+            FrontStore.touch(url, in: folderURL)
+            sidebar.front.reload()
+            sidebar.front.select(url)
+            sync.filesChanged()
+        }
+    }
+
+    private func fileWillBeDeleted(_ url: URL) {
+        editor.itemWillBeRemoved(url)
+        sync.filesChanged()
     }
 
     private func fileDidChange(_ url: URL?) {
@@ -134,7 +163,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func filesChanged(_ paths: [String]) {
         let changed = Set(paths)
-        sidebar.files.refresh(changedPaths: changed)
+        sidebar.front.reload()
         editor.filesChanged(changed)
         git.refresh()
         // Our own commits touch the git directory; only changes to files should trigger a sync.
@@ -146,7 +175,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func gitDidChange() {
         let available = git.isActive
-        sidebar.files.gitStatus = available ? git.status : nil
+        sidebar.front.gitStatus = available ? git.status : nil
         editor.gitDidChange()
         updateToolbar()
     }
@@ -183,18 +212,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func syncDidFinish(_ outcome: GitSync.Outcome) {
         if outcome.pulled || !outcome.conflictCopies.isEmpty {
-            sidebar.files.reload()
+            sidebar.front.reload()
             if let file = editor.fileURL { editor.filesChanged([file.path]) }
         }
         git.refresh()
         guard let root = sync.root, !outcome.conflictCopies.isEmpty, let window else { return }
+        for copy in outcome.conflictCopies {
+            FrontStore.add(relativePath: copy, in: root)
+        }
+        sidebar.front.reload()
         let alert = NSAlert()
         alert.messageText = outcome.conflictCopies.count == 1 ? "A note changed on both sides" : "Some notes changed on both sides"
         alert.informativeText = "GitHub’s version is in the note. This Mac’s version is kept next to it:\n"
             + outcome.conflictCopies.map { "• " + (($0 as NSString).lastPathComponent) }.joined(separator: "\n")
         alert.addButton(withTitle: "OK")
         alert.beginSheetModal(for: window, completionHandler: nil)
-        if let first = outcome.conflictCopies.first { sidebar.files.select(root.appendingPathComponent(first)) }
+        if let first = outcome.conflictCopies.first { sidebar.front.select(root.appendingPathComponent(first)) }
     }
 
     @objc func toggleSync(_ sender: Any?) {
@@ -208,15 +241,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Commands
 
-    /// Moves the file selected in the tree to the Trash.
+    @objc func browseRepository(_ sender: Any?) {
+        guard let folderURL, let presenter = window?.contentViewController else { return }
+        let browser = RepoBrowserViewController(rootURL: folderURL)
+        browser.onFrontChanged = { [weak self] in
+            self?.sidebar.front.reload()
+            self?.sync.filesChanged()
+        }
+        browser.onOpenFile = { [weak self] url in
+            self?.editFile(url, reveal: true)
+            self?.editor.focus()
+        }
+        presenter.presentAsSheet(browser)
+    }
+
+    /// Deletes the selected note from the repository and removes it from the Front.
     @objc func moveToTrash(_ sender: Any?) {
-        if !sidebar.files.trashSelection() { NSSound.beep() }
+        if !sidebar.front.deleteSelection() { NSSound.beep() }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(browseRepository(_:)):
+            return folderURL != nil
         case #selector(moveToTrash(_:)):
-            return folderURL != nil && sidebar.files.hasSelection
+            return folderURL != nil && sidebar.front.hasSelection
         case #selector(toggleSync(_:)):
             menuItem.state = sync.isEnabled ? .on : .off
             return sync.isAvailable
